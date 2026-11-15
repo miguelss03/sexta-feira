@@ -1,0 +1,17 @@
+[project]
+name = "sexta-feira"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "google-genai>=3.3.0",
+    "keyring>=25.7.0",
+]
+
+[project.scripts]
+sexta-feira = "sexta_feira:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
