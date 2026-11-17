@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sexta-Feira</title>
+<style>
+:root{--bg:#ffffff;--tx:#1a1a1a;--mut:#666;--card:#f2f3f5;--eu:#dbe7ff;--bd:#d6d8dc;--err:#b00020;--ac:#1f3864}
+@media (prefers-color-scheme: dark){:root{--bg:#161718;--tx:#ececec;--mut:#9a9a9a;--card:#232527;--eu:#27385e;--bd:#3a3d40;--err:#ff6b81;--ac:#8fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial,Helvetica,sans-serif;background:var(--bg);color:var(--tx);display:flex;flex-direction:column;height:100vh}
+header{padding:10px 16px;border-bottom:1px solid var(--bd)}
+header b{color:var(--ac);font-size:18px}
+#aviso{font-size:12px;color:var(--mut);margin-top:2px}
+#chat{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:780px;padding:10px 14px;border-radius:12px;white-space:pre-wrap;line-height:1.45;background:var(--card)}
+.eu{align-self:flex-end;background:var(--eu)}
+.ela{align-self:flex-start}
+.meta{font-size:11px;color:var(--mut);margin-top:6px;white-space:normal}
+.erro{align-self:flex-start;color:var(--err);border:1px solid var(--err);background:transparent}
+form{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--bd)}
+textarea{flex:1;resize:none;height:56px;padding:10px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font:inherit}
+button{padding:0 18px;border-radius:10px;border:0;background:var(--ac);color:#fff;font:inherit;cursor:pointer}
+#parar{background:#b00020;display:none}
+@media (prefers-color-scheme: dark){button{color:#111}#parar{color:#fff}}
+</style>
+</head>
+<body>
+<header><b>Sexta-Feira</b><div id="aviso"></div></header>
+<div id="chat"></div>
+<form id="f">
+<textarea id="entrada" placeholder="Fale com a Sexta-Feira... (Enter envia, Shift+Enter quebra a linha)"></textarea>
+<button type="submit" id="enviar">Enviar</button>
+<button type="button" id="parar">Parar</button>
+</form>
+<script>
+const token = new URLSearchParams(location.search).get("t") || "";
+const chat = document.getElementById("chat");
+const entrada = document.getElementById("entrada");
+const btnEnviar = document.getElementById("enviar");
+const btnParar = document.getElementById("parar");
+const historico = [];
+let ctl = null;
+
+function bolha(classe, texto) {
+  const d = document.createElement("div");
+  d.className = "msg " + classe;
+  d.textContent = texto;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+
+function usd(v) {
+  return "US$ " + v.toLocaleString("pt-BR", {minimumFractionDigits: 4, maximumFractionDigits: 4});
+}
+
+function rodape(bolhaEl, fim) {
+  const m = document.createElement("div");
+  m.className = "meta";
+  const partes = ["modelo: " + fim.modelo];
+  if (fim.trocou) partes.push("trocou de modelo por sobrecarga");
+  partes.push(fim.tin + " tokens de entrada, " + fim.tout + " de saída");
+  if (fim.custo_usd === null) partes.push("preço do modelo não configurado");
+  else if (fim.plano === "gratuito") partes.push("custo real hoje: US$ 0,00 (plano gratuito) · se fosse pago: ≈ " + usd(fim.custo_usd));
+  else partes.push("custo estimado: ≈ " + usd(fim.custo_usd));
+  m.textContent = partes.join(" · ");
+  bolhaEl.appendChild(m);
+}
+
+function ocupado(sim) {
+  btnEnviar.style.display = sim ? "none" : "";
+  btnParar.style.display = sim ? "block" : "none";
+  entrada.disabled = sim;
+  if (!sim) entrada.focus();
+}
+
+async function enviar() {
+  const texto = entrada.value.trim();
+  if (!texto) return;
+  entrada.value = "";
+  historico.push({role: "user", text: texto});
+  bolha("eu", texto);
+  const ela = bolha("ela", "…");
+  let acumulado = "";
+  let recebeu = false;
+  ctl = new AbortController();
+  ocupado(true);
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Token": token},
+      body: JSON.stringify({mensagens: historico}),
+      signal: ctl.signal
+    });
+    if (!resp.ok) throw new Error("http " + resp.status);
+    const leitor = resp.body.getReader();
+    const dec = new TextDecoder();
+    let resto = "";
+    while (true) {
+      const {done, value} = await leitor.read();
+      if (done) break;
+      resto += dec.decode(value, {stream: true});
+      let i;
+      while ((i = resto.indexOf("\n")) >= 0) {
+        const linha = resto.slice(0, i).trim();
+        resto = resto.slice(i + 1);
+        if (!linha) continue;
+        const ev = JSON.parse(linha);
+        if (ev.tipo === "texto") {
+          acumulado += ev.valor;
+          ela.textContent = acumulado;
+          recebeu = true;
+          chat.scrollTop = chat.scrollHeight;
+        } else if (ev.tipo === "fim") {
+          rodape(ela, ev.valor);
+        } else if (ev.tipo === "erro") {
+          if (!recebeu) ela.remove();
+          bolha("erro", ev.valor);
+        }
+      }
+    }
+    if (acumulado) historico.push({role: "model", text: acumulado});
+    else historico.pop();
+  } catch (e) {
+    if (e.name === "AbortError") {
+      if (acumulado) {
+        ela.textContent = acumulado + " [interrompido]";
+        historico.push({role: "model", text: acumulado});
+      } else {
+        ela.remove();
+        historico.pop();
+      }
+    } else {
+      if (!acumulado) ela.remove();
+      bolha("erro", "Não consegui falar com o programa da Sexta-Feira. Veja se o terminal ainda está aberto e se a internet está funcionando.");
+      if (!acumulado) historico.pop();
+    }
+  } finally {
+    ctl = null;
+    ocupado(false);
+  }
+}
+
+document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); enviar(); });
+btnParar.addEventListener("click", () => { if (ctl) ctl.abort(); });
+entrada.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar(); }
+});
+
+fetch("/api/info", {headers: {"X-Token": token}}).then(r => r.json()).then(i => {
+  document.getElementById("aviso").textContent = i.plano === "gratuito"
+    ? "Plano gratuito do Google: não envie dados de clientes, senhas ou documentos."
+    : "Plano pago do Google.";
+}).catch(() => {
+  document.getElementById("aviso").textContent = "Abra pelo link que o terminal mostrou (ele traz o ?t=...).";
+});
+entrada.focus();
+</script>
+</body>
+</html>
