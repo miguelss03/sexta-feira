@@ -26,7 +26,7 @@ button{padding:0 18px;border-radius:10px;border:0;background:var(--ac);color:#ff
 </style>
 </head>
 <body>
-<header><b>Sexta-Feira</b><div id="aviso"></div></header>
+<header><b>Sexta-Feira</b><div id="aviso"></div><div id="aviso2" style="font-size:12px;color:var(--mut)">Memória: escreva "lembra que ...", /fatos, /buscar, /esquece, /exportar ou /ajuda.</div></header>
 <div id="chat"></div>
 <form id="f">
 <textarea id="entrada" placeholder="Fale com a Sexta-Feira... (Enter envia, Shift+Enter quebra a linha)"></textarea>
@@ -58,6 +58,11 @@ function usd(v) {
 function rodape(bolhaEl, fim) {
   const m = document.createElement("div");
   m.className = "meta";
+  if (fim.local) {
+    m.textContent = "memória local · feito no seu computador, sem custo";
+    bolhaEl.appendChild(m);
+    return;
+  }
   const partes = ["modelo: " + fim.modelo];
   if (fim.trocou) partes.push("trocou de modelo por sobrecarga");
   partes.push(fim.tin + " tokens de entrada, " + fim.tout + " de saída");
