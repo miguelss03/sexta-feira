@@ -58,7 +58,8 @@ AJUDA = """Comandos da memória (rodam no seu computador, sem enviar nada ao Goo
 - /esquece tudo  apaga toda a memória (pede confirmação)
 - /confirmo  confirma o apagamento pedido há pouco
 - /exportar  gera dados/memoria-exportada.md
-- /backup  copia o banco para dados/backup/"""
+- /backup  copia o banco para dados/backup/
+- /log  ou  "o que você fez hoje?"  mostra o que as ferramentas fizeram hoje"""
 
 _pendente = {}
 

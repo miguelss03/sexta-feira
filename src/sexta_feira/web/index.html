@@ -17,7 +17,27 @@ header b{color:var(--ac);font-size:18px}
 .eu{align-self:flex-end;background:var(--eu)}
 .ela{align-self:flex-start}
 .meta{font-size:11px;color:var(--mut);margin-top:6px;white-space:normal}
+.ferr{align-self:flex-start;font-family:Consolas,monospace;font-size:12px;color:var(--mut);border-left:3px solid var(--ac);padding:2px 8px}
+.conf{align-self:flex-start;max-width:780px;border:2px solid #e0a800;border-radius:12px;padding:10px 14px;background:var(--card)}
+.conf.r{border-color:var(--err)}
+.conf-t{font-weight:bold;margin-bottom:6px}
+.conf-c{white-space:pre-wrap;line-height:1.45;margin-bottom:8px}
+.conf-b{display:flex;gap:8px;flex-wrap:wrap}
+.conf-b button{padding:8px 14px}
+.conf-b .nao{background:#b00020;color:#fff}
+.conf-b .sempre{background:transparent;color:var(--ac);border:1px solid var(--ac)}
+.aviso-acao{align-self:flex-start;max-width:780px;border:2px solid #e0a800;border-radius:10px;padding:8px 12px;font-size:13px}
 .erro{align-self:flex-start;color:var(--err);border:1px solid var(--err);background:transparent}
+#barraVoz{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 16px;border-top:1px solid var(--bd);font-size:13px}
+#barraVoz button{padding:6px 12px}
+#barraVoz select{padding:5px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font:inherit}
+#barraVoz .ativo{background:#b00020;color:#fff}
+#estadoVoz{font-weight:bold}
+#estadoVoz[data-cor="vermelho"]{color:var(--err)}
+#estadoVoz[data-cor="verde"]{color:#2e9e5b}
+#estadoVoz[data-cor="amarelo"]{color:#d49a00}
+#estadoVoz[data-cor="azul"]{color:var(--ac)}
+#infoVoz{padding:0 16px 8px;font-size:12px;color:var(--mut)}
 form{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--bd)}
 textarea{flex:1;resize:none;height:56px;padding:10px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font:inherit}
 button{padding:0 18px;border-radius:10px;border:0;background:var(--ac);color:#fff;font:inherit;cursor:pointer}
@@ -26,8 +46,17 @@ button{padding:0 18px;border-radius:10px;border:0;background:var(--ac);color:#ff
 </style>
 </head>
 <body>
-<header><b>Sexta-Feira</b><div id="aviso"></div><div id="aviso2" style="font-size:12px;color:var(--mut)">Memória: escreva "lembra que ...", /fatos, /buscar, /esquece, /exportar ou /ajuda.</div></header>
+<header><b>Sexta-Feira</b><div id="aviso"></div><div id="aviso2" style="font-size:12px;color:var(--mut)">Comandos: "lembra que ...", /fatos, /buscar, /log, /modo, /simulacao ou /ajuda.</div></header>
 <div id="chat"></div>
+<div id="barraVoz">
+<button type="button" id="mic">Falar</button>
+<button type="button" id="escuta">Escuta contínua: desligada</button>
+<button type="button" id="calar">Calar</button>
+<label>Voz: <select id="vozModo"><option value="neural">neural (Microsoft)</option><option value="sistema">do Windows</option><option value="off">desligada</option></select></label>
+<meter id="nivel" min="0" max="0.3" value="0" title="volume do microfone"></meter>
+<span id="estadoVoz">Microfone desligado.</span>
+</div>
+<div id="infoVoz"><span id="contagem"></span> <span id="tempos"></span></div>
 <form id="f">
 <textarea id="entrada" placeholder="Fale com a Sexta-Feira... (Enter envia, Shift+Enter quebra a linha)"></textarea>
 <button type="submit" id="enviar">Enviar</button>
@@ -64,13 +93,80 @@ function rodape(bolhaEl, fim) {
     return;
   }
   const partes = ["modelo: " + fim.modelo];
-  if (fim.trocou) partes.push("trocou de modelo por sobrecarga");
+  if (fim.trocou) partes.push("trocou de modelo" + (fim.falhas && fim.falhas.length ? " (" + fim.falhas.join(", ") + ")" : ""));
   partes.push(fim.tin + " tokens de entrada, " + fim.tout + " de saída");
   if (fim.custo_usd === null) partes.push("preço do modelo não configurado");
   else if (fim.plano === "gratuito") partes.push("custo real hoje: US$ 0,00 (plano gratuito) · se fosse pago: ≈ " + usd(fim.custo_usd));
   else partes.push("custo estimado: ≈ " + usd(fim.custo_usd));
   m.textContent = partes.join(" · ");
   bolhaEl.appendChild(m);
+}
+
+// HIST-INICIO
+function registrarNoHistorico(texto, usadas, aviso) {
+  let t = texto || "";
+  if (aviso) t = "(Nesta resposta eu disse que ia agir, mas nenhuma ferramenta foi chamada, então nada foi feito.)";
+  else if (usadas.length) t += (t ? "\n" : "") + "[ferramentas usadas nesta resposta: " + usadas.join("; ") + "]";
+  if (t) historico.push({role: "model", text: t});
+  else historico.pop();
+}
+// HIST-FIM
+
+function mostrarConfirmacao(c, antesDe) {
+  const card = document.createElement("div");
+  card.className = "conf" + (c.risco === "R" ? " r" : "");
+  const t = document.createElement("div");
+  t.className = "conf-t";
+  t.textContent = "Confirme esta ação · " + c.ferramenta + " · risco " + (c.risco === "R" ? "vermelho" : "amarelo");
+  const corpo = document.createElement("div");
+  corpo.className = "conf-c";
+  corpo.textContent = "A Sexta-Feira quer: " + c.texto;
+  const bt = document.createElement("div");
+  bt.className = "conf-b";
+  const estado = document.createElement("div");
+  estado.className = "meta";
+  let restante = c.expira_s;
+  estado.textContent = "Sem resposta em " + restante + " segundos, a ação é recusada.";
+  const relogio = setInterval(() => {
+    restante--;
+    if (restante <= 0) { clearInterval(relogio); estado.textContent = "O tempo acabou: a ação foi recusada."; bt.querySelectorAll("button").forEach(b => { b.disabled = true; }); }
+    else estado.textContent = "Sem resposta em " + restante + " segundos, a ação é recusada.";
+  }, 1000);
+  function decidir(decisao, sempre) {
+    clearInterval(relogio);
+    bt.querySelectorAll("button").forEach(b => { b.disabled = true; });
+    fetch("/api/confirmar", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Token": token},
+      body: JSON.stringify({id: c.id, decisao: decisao, sempre: sempre})
+    }).then(r => {
+      estado.textContent = r.ok ? (decisao ? "Você confirmou." : "Você recusou.") : "Esta confirmação já expirou.";
+    }).catch(() => { estado.textContent = "Não consegui enviar a resposta."; });
+  }
+  const sim = document.createElement("button");
+  sim.textContent = "Sim, pode fazer";
+  sim.addEventListener("click", () => decidir(true, false));
+  const nao = document.createElement("button");
+  nao.className = "nao";
+  nao.textContent = "Não";
+  nao.addEventListener("click", () => decidir(false, false));
+  bt.appendChild(sim);
+  bt.appendChild(nao);
+  if (c.sempre_ok) {
+    const sp = document.createElement("button");
+    sp.className = "sempre";
+    sp.textContent = "Sim, e não perguntar de novo para esta ferramenta";
+    sp.addEventListener("click", () => decidir(true, true));
+    bt.appendChild(sp);
+  }
+  card.appendChild(t);
+  card.appendChild(corpo);
+  card.appendChild(bt);
+  card.appendChild(estado);
+  chat.insertBefore(card, antesDe);
+  card.scrollIntoView({block: "center"});
+  bip(520, 0.25);
+  if (saidaVoz() !== "off") enfileirar("Preciso da sua confirmação na tela.");
 }
 
 function ocupado(sim) {
@@ -83,19 +179,27 @@ function ocupado(sim) {
 async function enviar() {
   const texto = entrada.value.trim();
   if (!texto) return;
+  pararFala();
+  const veioDaVoz = VOZ.deVoz;
+  VOZ.deVoz = false;
+  if (!veioDaVoz) T = {fim: performance.now()};
+  T.texto = null;
+  T.fala = null;
   entrada.value = "";
   historico.push({role: "user", text: texto});
   bolha("eu", texto);
   const ela = bolha("ela", "…");
   let acumulado = "";
   let recebeu = false;
+  const usadas = [];
+  let teveAviso = false;
   ctl = new AbortController();
   ocupado(true);
   try {
     const resp = await fetch("/api/chat", {
       method: "POST",
       headers: {"Content-Type": "application/json", "X-Token": token},
-      body: JSON.stringify({mensagens: historico}),
+      body: JSON.stringify({mensagens: historico, voz: saidaVoz() !== "off"}),
       signal: ctl.signal
     });
     if (!resp.ok) throw new Error("http " + resp.status);
@@ -114,10 +218,30 @@ async function enviar() {
         const ev = JSON.parse(linha);
         if (ev.tipo === "texto") {
           acumulado += ev.valor;
+          if (!T.texto) T.texto = performance.now();
+          if (!ev.local) alimentarFala(ev.valor);
           ela.textContent = acumulado;
           recebeu = true;
           chat.scrollTop = chat.scrollHeight;
+        } else if (ev.tipo === "ferramenta") {
+          const f = document.createElement("div");
+          f.className = "ferr";
+          const a = Object.keys(ev.valor.args || {}).length ? JSON.stringify(ev.valor.args) : "";
+          usadas.push(ev.valor.nome + (ev.valor.ok ? " (ok)" : " (falhou: " + ev.valor.resumo + ")"));
+          f.textContent = "ferramenta: " + ev.valor.nome + (a ? " " + a : "") + " · risco " + ev.valor.risco + " · " + (ev.valor.ok ? (ev.valor.resumo === "simulado" ? "simulado (nada foi feito)" : "ok") : "falhou: " + ev.valor.resumo);
+          chat.insertBefore(f, ela);
+          chat.scrollTop = chat.scrollHeight;
+        } else if (ev.tipo === "aviso") {
+          const av = document.createElement("div");
+          teveAviso = true;
+          av.className = "aviso-acao";
+          av.textContent = ev.valor;
+          chat.appendChild(av);
+          chat.scrollTop = chat.scrollHeight;
+        } else if (ev.tipo === "confirmar") {
+          mostrarConfirmacao(ev.valor, ela);
         } else if (ev.tipo === "fim") {
+          finalizarFala();
           rodape(ela, ev.valor);
         } else if (ev.tipo === "erro") {
           if (!recebeu) ela.remove();
@@ -125,8 +249,7 @@ async function enviar() {
         }
       }
     }
-    if (acumulado) historico.push({role: "model", text: acumulado});
-    else historico.pop();
+    registrarNoHistorico(acumulado, usadas, teveAviso);
   } catch (e) {
     if (e.name === "AbortError") {
       if (acumulado) {
@@ -144,22 +267,394 @@ async function enviar() {
   } finally {
     ctl = null;
     ocupado(false);
+    atualizarInfo();
   }
 }
 
 document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); enviar(); });
-btnParar.addEventListener("click", () => { if (ctl) ctl.abort(); });
+btnParar.addEventListener("click", () => {
+  fetch("/api/parar", {method: "POST", headers: {"X-Token": token}}).catch(() => {});
+  pararFala();
+  if (ctl) ctl.abort();
+});
 entrada.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar(); }
 });
 
-fetch("/api/info", {headers: {"X-Token": token}}).then(r => r.json()).then(i => {
-  document.getElementById("aviso").textContent = i.plano === "gratuito"
-    ? "Plano gratuito do Google: não envie dados de clientes, senhas ou documentos."
-    : "Plano pago do Google.";
-}).catch(() => {
-  document.getElementById("aviso").textContent = "Abra pelo link que o terminal mostrou (ele traz o ?t=...).";
+function atualizarInfo() {
+  fetch("/api/info", {headers: {"X-Token": token}}).then(r => r.json()).then(i => {
+    const base = i.plano === "gratuito"
+      ? "Plano gratuito do Google: não envie dados de clientes, senhas ou documentos."
+      : "Plano pago do Google.";
+    document.getElementById("aviso").textContent = base + " · modo: " + i.modo + " · simulação: " + (i.simulacao ? "LIGADA" : "desligada");
+  }).catch(() => {
+    document.getElementById("aviso").textContent = "Abra pelo link que o terminal mostrou (ele traz o ?t=...).";
+  });
+}
+atualizarInfo();
+
+// ===================== VOZ (Fase 5) =====================
+const LIMIAR_MIN = 0.02;     // volume mínimo para considerar fala (suba se o ambiente for barulhento, desça se ela não te ouvir)
+const FATOR_RUIDO = 3;       // a fala precisa ser N vezes mais alta que o ruído de fundo
+const SILENCIO_FIM_S = 0.9;  // silêncio que encerra a frase
+const DURACAO_MIN_S = 0.4;
+const DURACAO_MAX_S = 20;
+const PRE_ROLL_S = 0.4;      // guarda um pedacinho antes de detectar a fala, para não cortar a primeira sílaba
+const ALVO_SR = 16000;
+const VOZ = {ctx: null, stream: null, node: null, armado: false, escuta: false, gravando: false, falando: false,
+             processando: false, preroll: [], seg: [], durPre: 0, durSeg: 0, silencio: 0, acima: 0, piso: 0.005,
+             limBaixo: 0.01, aguardaComando: 0, ouvidos: 0, aceitos: 0, deVoz: false, ultimoNivel: 0};
+let T = {};
+
+// WAV-INICIO
+function montarWav(blocos, sr) {
+  let total = 0;
+  for (const b of blocos) total += b.length;
+  const todo = new Float32Array(total);
+  let pos = 0;
+  for (const b of blocos) { todo.set(b, pos); pos += b.length; }
+  const razao = sr / ALVO_SR;
+  const n = Math.floor(total / razao);
+  const pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = i * razao;
+    const i0 = Math.floor(x);
+    const i1 = Math.min(i0 + 1, total - 1);
+    const v = todo[i0] + (todo[i1] - todo[i0]) * (x - i0);
+    pcm[i] = Math.max(-1, Math.min(1, v)) * 32767;
+  }
+  const buf = new ArrayBuffer(44 + n * 2);
+  const dv = new DataView(buf);
+  const txt = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  txt(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); txt(8, "WAVE"); txt(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, ALVO_SR, true); dv.setUint32(28, ALVO_SR * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  txt(36, "data"); dv.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, pcm[i], true);
+  return new Blob([buf], {type: "audio/wav"});
+}
+// WAV-FIM
+
+const el = (id) => document.getElementById(id);
+
+function estadoVoz(txt, cor) {
+  const e = el("estadoVoz");
+  e.textContent = txt;
+  e.dataset.cor = cor || "";
+}
+
+function atualizarEstado() {
+  if (VOZ.falando) return estadoVoz("Falando…", "azul");
+  if (VOZ.processando) return estadoVoz("Entendendo o que você disse…", "amarelo");
+  if (VOZ.gravando) return estadoVoz("Ouvindo você…", "vermelho");
+  if (VOZ.aguardaComando > Date.now()) return estadoVoz("Pois não? Pode falar.", "vermelho");
+  if (VOZ.escuta) return estadoVoz('Escuta contínua ligada: diga "Sexta-Feira, ..."', "verde");
+  if (VOZ.armado) return estadoVoz("Pode falar, estou ouvindo.", "vermelho");
+  estadoVoz("Microfone desligado.", "");
+}
+
+function atualizarBotoes() {
+  el("mic").textContent = VOZ.armado ? "Parar de ouvir" : "Falar";
+  el("mic").className = VOZ.armado ? "ativo" : "";
+  el("escuta").textContent = "Escuta contínua: " + (VOZ.escuta ? "LIGADA" : "desligada");
+  el("escuta").className = VOZ.escuta ? "ativo" : "";
+}
+
+function mostrarContadores() {
+  el("contagem").textContent = "Frases ouvidas: " + VOZ.ouvidos + " · chamadas aceitas: " + VOZ.aceitos + " · ";
+}
+
+function bip(freq, dur) {
+  try {
+    const c = VOZ.ctx || new AudioContext();
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.frequency.value = freq;
+    g.gain.value = 0.06;
+    o.connect(g);
+    g.connect(c.destination);
+    o.start();
+    o.stop(c.currentTime + dur);
+  } catch (e) { /* sem som, tudo bem */ }
+}
+
+async function iniciarMic() {
+  if (VOZ.ctx) return;
+  VOZ.stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  VOZ.ctx = new AudioContext();
+  const fonte = VOZ.ctx.createMediaStreamSource(VOZ.stream);
+  const codigo = 'class Captura extends AudioWorkletProcessor { process(inputs) { const c = inputs[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } } registerProcessor("captura", Captura);';
+  const url = URL.createObjectURL(new Blob([codigo], {type: "application/javascript"}));
+  await VOZ.ctx.audioWorklet.addModule(url);
+  VOZ.node = new AudioWorkletNode(VOZ.ctx, "captura");
+  const mudo = VOZ.ctx.createGain();
+  mudo.gain.value = 0;  // o microfone nunca toca nos alto-falantes
+  fonte.connect(VOZ.node);
+  VOZ.node.connect(mudo);
+  mudo.connect(VOZ.ctx.destination);
+  VOZ.node.port.onmessage = (e) => processarBloco(e.data);
+  VOZ.piso = 0.005;
+}
+
+function fecharMic() {
+  if (VOZ.stream) VOZ.stream.getTracks().forEach((t) => t.stop());
+  if (VOZ.ctx) VOZ.ctx.close().catch(() => {});
+  VOZ.ctx = null; VOZ.stream = null; VOZ.node = null;
+  VOZ.gravando = false; VOZ.preroll = []; VOZ.seg = []; VOZ.durPre = 0;
+  el("nivel").value = 0;
+}
+
+function precisaMic() { return VOZ.armado || VOZ.escuta; }
+function checarMic() { if (!precisaMic() && !VOZ.processando) fecharMic(); atualizarEstado(); }
+
+function nivelMic(rms) {
+  const agora = performance.now();
+  if (agora - VOZ.ultimoNivel > 60) { el("nivel").value = rms; VOZ.ultimoNivel = agora; }
+}
+
+function processarBloco(b) {
+  if (!VOZ.ctx) return;
+  if (!precisaMic() || VOZ.falando || VOZ.processando) {
+    if (!VOZ.gravando) { VOZ.preroll = []; VOZ.durPre = 0; VOZ.acima = 0; }
+    return;
+  }
+  const sr = VOZ.ctx.sampleRate;
+  const dur = b.length / sr;
+  let soma = 0;
+  for (let i = 0; i < b.length; i++) soma += b[i] * b[i];
+  const rms = Math.sqrt(soma / b.length);
+  nivelMic(rms);
+  if (!VOZ.gravando) {
+    VOZ.preroll.push(b);
+    VOZ.durPre += dur;
+    while (VOZ.durPre > PRE_ROLL_S && VOZ.preroll.length > 1) { VOZ.durPre -= VOZ.preroll[0].length / sr; VOZ.preroll.shift(); }
+    const lim = Math.max(LIMIAR_MIN, VOZ.piso * FATOR_RUIDO);
+    if (rms < lim) VOZ.piso = VOZ.piso * 0.995 + rms * 0.005;
+    if (rms > lim) VOZ.acima += dur; else VOZ.acima = 0;
+    if (VOZ.acima >= 0.15) {
+      VOZ.gravando = true;
+      VOZ.seg = VOZ.preroll.slice();
+      VOZ.durSeg = VOZ.durPre;
+      VOZ.silencio = 0;
+      VOZ.limBaixo = lim * 0.6;
+      VOZ.acima = 0;
+      atualizarEstado();
+    }
+  } else {
+    VOZ.seg.push(b);
+    VOZ.durSeg += dur;
+    if (rms > VOZ.limBaixo) VOZ.silencio = 0; else VOZ.silencio += dur;
+    if (VOZ.silencio >= SILENCIO_FIM_S || VOZ.durSeg >= DURACAO_MAX_S) finalizarSegmento();
+  }
+}
+
+async function finalizarSegmento() {
+  VOZ.gravando = false;
+  const blocos = VOZ.seg;
+  const sr = VOZ.ctx ? VOZ.ctx.sampleRate : 48000;
+  const falaS = VOZ.durSeg - VOZ.silencio;
+  VOZ.seg = []; VOZ.preroll = []; VOZ.durPre = 0;
+  if (falaS < DURACAO_MIN_S) { atualizarEstado(); return; }
+  bip(880, 0.1);  // "entendi": você terminou de falar
+  T = {fim: performance.now()};
+  VOZ.processando = true;
+  VOZ.ouvidos++;
+  mostrarContadores();
+  atualizarEstado();
+  const chamada = VOZ.escuta && !(VOZ.aguardaComando > Date.now());
+  try {
+    const resp = await fetch("/api/voz/transcrever?chamada=" + (chamada ? 1 : 0), {
+      method: "POST", headers: {"X-Token": token, "Content-Type": "audio/wav"}, body: montarWav(blocos, sr)
+    });
+    if (!resp.ok) {
+      const e = await resp.json().catch(() => ({}));
+      throw new Error(e.detail || ("erro " + resp.status));
+    }
+    const r = await resp.json();
+    T.trans = performance.now();
+    T.servidor = r;
+    tratarTranscricao(r, chamada);
+  } catch (e) {
+    estadoVoz("Falha na transcrição: " + e.message, "vermelho");
+    bolha("erro", "Voz: " + e.message);
+  } finally {
+    VOZ.processando = false;
+    if (VOZ.armado && !VOZ.escuta) VOZ.armado = false;  // modo "Falar": uma frase por clique
+    atualizarBotoes();
+    checarMic();
+  }
+}
+
+function tratarTranscricao(r, chamada) {
+  if (!r.texto) { estadoVoz("Não entendi nada. Tente de novo.", "amarelo"); return; }
+  if (chamada && !r.chamada) return;  // escuta contínua sem a palavra de chamada: ignora (nada é guardado nem enviado)
+  if (chamada && !r.comando) {        // só disse "Sexta-Feira": espera o comando por 10 segundos
+    VOZ.aceitos++; mostrarContadores();
+    VOZ.aguardaComando = Date.now() + 10000;
+    bip(660, 0.12);
+    return;
+  }
+  if (chamada) { VOZ.aceitos++; mostrarContadores(); }
+  VOZ.aguardaComando = 0;
+  if (ctl) { estadoVoz("Ainda estou respondendo; repita daqui a pouco.", "amarelo"); return; }
+  entrada.value = chamada ? r.comando : r.texto;
+  VOZ.deVoz = true;
+  enviar();
+}
+
+el("mic").addEventListener("click", async () => {
+  if (VOZ.armado) { VOZ.armado = false; checarMic(); atualizarBotoes(); return; }
+  try { await iniciarMic(); VOZ.armado = true; }
+  catch (e) { bolha("erro", "Não consegui abrir o microfone. Veja a permissão do navegador (cadeado ao lado do endereço) e a privacidade do microfone no Windows."); }
+  atualizarBotoes(); atualizarEstado();
 });
+
+el("escuta").addEventListener("click", async () => {
+  if (VOZ.escuta) { VOZ.escuta = false; VOZ.aguardaComando = 0; checarMic(); atualizarBotoes(); return; }
+  try { await iniciarMic(); VOZ.escuta = true; }
+  catch (e) { bolha("erro", "Não consegui abrir o microfone. Veja a permissão do navegador (cadeado ao lado do endereço) e a privacidade do microfone no Windows."); }
+  atualizarBotoes(); atualizarEstado();
+});
+
+// ---------- falar
+const FALA = {fila: [], rodando: false, buffer: "", audio: null, resolver: null, avisou: false};
+function saidaVoz() { return el("vozModo").value; }
+
+// FRASE-INICIO
+const ABREV = ["sr.", "sra.", "srs.", "dr.", "dra.", "prof.", "profa.", "av.", "etc.", "ex.", "nº."];
+function proximaFrase(buf) {
+  const re = /[.!?…]+(?=\s)|\n/g;
+  let m;
+  while ((m = re.exec(buf)) !== null) {
+    const fim = m.index + m[0].length;
+    const ultima = buf.slice(0, fim).split(/\s+/).pop().toLowerCase();
+    if (m[0][0] === "." && ABREV.indexOf(ultima) >= 0) continue;
+    return fim;
+  }
+  return -1;
+}
+// FRASE-FIM
+
+function limparFala(t) {
+  return t.replace(/https?:\/\/\S+/g, "link").replace(/[`*_#>~|]+/g, "").replace(/\s+/g, " ").trim();
+}
+
+async function buscarAudio(txt) {
+  try {
+    const r = await fetch("/api/voz/falar", {method: "POST", headers: {"Content-Type": "application/json", "X-Token": token}, body: JSON.stringify({texto: txt})});
+    if (!r.ok) return null;
+    return await r.blob();
+  } catch (e) { return null; }
+}
+
+function enfileirar(txt) {
+  txt = txt.trim();
+  if (txt.replace(/[^\p{L}\p{N}]/gu, "").length < 2) return;
+  FALA.fila.push({texto: txt, p: saidaVoz() === "neural" ? buscarAudio(txt) : null});  // já baixa o áudio enquanto a frase anterior toca
+  processarFala();
+}
+
+function alimentarFala(trecho) {
+  if (saidaVoz() === "off") return;
+  FALA.buffer += trecho;
+  let i;
+  while ((i = proximaFrase(FALA.buffer)) >= 0) {
+    enfileirar(FALA.buffer.slice(0, i));
+    FALA.buffer = FALA.buffer.slice(i);
+  }
+}
+
+function finalizarFala() {
+  if (saidaVoz() === "off") { mostrarTempos(); return; }
+  enfileirar(FALA.buffer);
+  FALA.buffer = "";
+}
+
+function marcarPrimeiraFala() {
+  if (T.fim && !T.fala) { T.fala = performance.now(); mostrarTempos(); }
+}
+
+async function tocar(item) {
+  const blob = item.p ? await item.p : null;
+  if (blob) {
+    await new Promise((res) => {
+      FALA.resolver = res;
+      const url = URL.createObjectURL(blob);
+      const a = new Audio(url);
+      FALA.audio = a;
+      a.onplaying = marcarPrimeiraFala;
+      a.onended = a.onerror = () => { URL.revokeObjectURL(url); res(); };
+      a.play().catch(() => res());
+    });
+    FALA.audio = null; FALA.resolver = null;
+    return;
+  }
+  if (saidaVoz() === "neural" && !FALA.avisou) {
+    FALA.avisou = true;
+    estadoVoz("Voz neural indisponível agora; usando a voz do Windows.", "amarelo");
+  }
+  await new Promise((res) => {
+    FALA.resolver = res;
+    if (!("speechSynthesis" in window)) return res();
+    const u = new SpeechSynthesisUtterance(limparFala(item.texto));
+    u.lang = "pt-BR";
+    const vozes = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith("pt"));
+    if (vozes.length) u.voice = vozes[0];
+    u.onstart = marcarPrimeiraFala;
+    u.onend = u.onerror = () => res();
+    speechSynthesis.speak(u);
+  });
+  FALA.resolver = null;
+}
+
+async function processarFala() {
+  if (FALA.rodando) return;
+  FALA.rodando = true;
+  VOZ.falando = true;
+  atualizarEstado();
+  while (FALA.fila.length) await tocar(FALA.fila.shift());
+  FALA.rodando = false;
+  setTimeout(() => { if (!FALA.rodando) { VOZ.falando = false; atualizarEstado(); } }, 400);
+}
+
+function pararFala() {
+  FALA.fila = [];
+  FALA.buffer = "";
+  if (FALA.audio) FALA.audio.pause();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  if (FALA.resolver) { const r = FALA.resolver; FALA.resolver = null; r(); }
+  atualizarEstado();
+}
+
+function mostrarTempos() {
+  if (!T.fim) return;
+  const s = (a, b) => ((a && b) ? ((a - b) / 1000).toFixed(1) + "s" : "—");
+  const partes = [];
+  if (T.trans) {
+    const sv = T.servidor || {};
+    partes.push("transcrição " + s(T.trans, T.fim) + " (modelo " + ((sv.transcricao_ms || 0) / 1000).toFixed(1) + "s" +
+                (sv.carga_ms > 500 ? ", carregando o modelo " + (sv.carga_ms / 1000).toFixed(1) + "s" : "") + ")");
+  }
+  if (T.texto) partes.push("1ª resposta " + s(T.texto, T.trans || T.fim));
+  if (T.fala) partes.push("1ª fala " + s(T.fala, T.texto || T.trans || T.fim));
+  partes.push("total até " + (T.fala ? "falar " : "responder ") + s(T.fala || T.texto, T.fim));
+  el("tempos").textContent = "Tempos (desde o fim da sua fala): " + partes.join(" · ");
+  const ms = (a, b) => ((a && b) ? Math.round(a - b) : undefined);
+  const sv = T.servidor || {};
+  fetch("/api/voz/medida", {method: "POST", headers: {"Content-Type": "application/json", "X-Token": token},
+    body: JSON.stringify({transcricao_total_ms: ms(T.trans, T.fim), modelo_ms: sv.transcricao_ms, carga_ms: sv.carga_ms,
+                          resposta_ms: ms(T.texto, T.trans || T.fim), fala_ms: ms(T.fala, T.texto || T.trans || T.fim),
+                          total_ms: ms(T.fala || T.texto, T.fim)})}).catch(() => {});
+  T = {};
+}
+
+el("calar").addEventListener("click", pararFala);
+el("vozModo").value = localStorage.getItem("voz_modo") || "neural";
+el("vozModo").addEventListener("change", () => { localStorage.setItem("voz_modo", el("vozModo").value); pararFala(); });
+if ("speechSynthesis" in window) speechSynthesis.getVoices();
+atualizarBotoes();
+mostrarContadores();
+// ===================== fim da voz =====================
 entrada.focus();
 </script>
 </body>

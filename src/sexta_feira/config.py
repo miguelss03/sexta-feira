@@ -3,7 +3,8 @@ NOME_ASSISTENTE = "Sexta-Feira"
 NOME_PESSOA = "Sr. M"
 
 # Ordem de tentativa: se um modelo estiver sobrecarregado (503) ou no limite (429), tenta o proximo.
-MODELOS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+# O 'lite' fica por ultimo porque costuma falhar em usar ferramentas (diz que vai fazer e nao faz).
+MODELOS = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 # USD por 1 milhao de tokens: (entrada, saida). Valores lidos em sites de terceiros que citam o Google.
 # Confirme em ai.google.dev/gemini-api/docs/pricing. Modelo fora da tabela mostra "preco nao configurado".
@@ -17,3 +18,7 @@ PLANO = "gratuito"
 
 TIMEOUT_MS = 60_000
 PORTA = 8765
+
+# ---- Voz (Fase 5)
+WHISPER_MODELO = "small"            # "base" é mais rápido e menos preciso; "small" entende melhor o português
+VOZ_NEURAL = "pt-BR-FranciscaNeural"  # outra opção feminina: pt-BR-ThalitaMultilingualNeural; masculina: pt-BR-AntonioNeural
