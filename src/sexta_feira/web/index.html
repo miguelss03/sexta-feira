@@ -104,7 +104,7 @@ function rodape(bolhaEl, fim) {
 
 // HIST-INICIO
 function registrarNoHistorico(texto, usadas, aviso) {
-  let t = texto || "";
+  let t = (texto || "").replace(/\n?\[ferramentas usadas[^\]]*\]/gi, "");  // o modelo não pode escrever este registro
   if (aviso) t = "(Nesta resposta eu disse que ia agir, mas nenhuma ferramenta foi chamada, então nada foi feito.)";
   else if (usadas.length) t += (t ? "\n" : "") + "[ferramentas usadas nesta resposta: " + usadas.join("; ") + "]";
   if (t) historico.push({role: "model", text: t});

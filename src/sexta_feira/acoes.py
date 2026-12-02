@@ -1,5 +1,6 @@
 """Ferramentas da Fase 4: AMARELAS (mudam algo que dá para desfazer). Todas pedem confirmação na tela.
 Nada aqui apaga de verdade, envia mensagem ou instala programa."""
+import difflib
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import subprocess
 import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote, urlparse
 
 from . import ferramentas
@@ -363,15 +365,37 @@ def _anotar(raiz, entrada):
         f.write(json.dumps(entrada, ensure_ascii=False) + "\n")
 
 
-def _pre_mover(caminho):
+def _norm_nome(t):
+    t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+def _resolver_existente(caminho):
+    """Como _resolver, mas aceita nome sem extensão, com acento diferente ou com espaço no lugar de hífen,
+    quando só UM item da pasta combina. Se houver dúvida, diz quais são os parecidos."""
     raiz, alvo = _resolver(caminho)
+    if alvo.exists():
+        return raiz, alvo
+    pai = alvo.parent
+    candidatos = [p for p in pai.iterdir() if pai.is_dir() and not p.name.startswith((".", "~$"))
+                  and p.name.lower() != QUARENTENA] if pai.is_dir() else []
+    procurado = _norm_nome(alvo.name)
+    iguais = [p for p in candidatos if procurado in (_norm_nome(p.name), _norm_nome(p.stem))]
+    if len(iguais) == 1:
+        return raiz, iguais[0].resolve()
+    nomes = [p.name for p in iguais] or difflib.get_close_matches(
+        alvo.name, [p.name for p in candidatos], n=3, cutoff=0.5)
+    dica = (" Parecidos: " + ", ".join(nomes[:5]) + ".") if nomes else " Veja os nomes com listar_arquivos."
+    raise FileNotFoundError("não achei '%s' dentro da pasta permitida.%s" % (caminho[:80], dica))
+
+
+def _pre_mover(caminho):
+    raiz, alvo = _resolver_existente(caminho)
     if alvo == raiz:
         raise ValueError("não movo a pasta permitida inteira")
     rel = alvo.relative_to(raiz)
     if rel.parts[0].lower() == QUARENTENA:
         raise ValueError("isso já está na quarentena")
-    if not alvo.exists():
-        raise FileNotFoundError("não achei '%s' dentro da pasta permitida" % caminho[:80])
     return raiz, alvo, rel
 
 
@@ -382,7 +406,10 @@ def mover_para_quarentena(caminho):
     destino = pasta / alvo.name
     if destino.exists():
         destino = pasta / ("%s-%s%s" % (alvo.stem, datetime.now().strftime("%H%M%S"), alvo.suffix))
-    shutil.move(str(alvo), str(destino))
+    try:
+        shutil.move(str(alvo), str(destino))
+    except PermissionError:
+        raise RuntimeError("o arquivo está aberto em outro programa (provavelmente o Excel). Feche-o e tente de novo")
     rel_d = str(destino.relative_to(raiz)).replace("\\", "/")
     _anotar(raiz, {"tipo": "movido", "origem": str(rel).replace("\\", "/"), "destino": rel_d})
     return {"movido_para": rel_d, "nada_foi_apagado": True, "para_desfazer": "restaurar_da_quarentena com o nome '%s'" % destino.name}
@@ -404,7 +431,14 @@ def _achar_quarentena(nome):
         d = e["destino"]
         if (d == nome or d.endswith("/" + nome)) and (raiz / d).exists():
             return raiz, e
-    raise FileNotFoundError("não achei '%s' na quarentena" % nome[:80])
+    procurado = _norm_nome(Path(nome).name)
+    for e in reversed(_manifesto(raiz)):  # aceita nome sem extensão ou com hífen/acento diferente
+        if e.get("tipo") != "movido" or not (raiz / e["destino"]).exists():
+            continue
+        base = Path(e["destino"])
+        if procurado in (_norm_nome(base.name), _norm_nome(base.stem)):
+            return raiz, e
+    raise FileNotFoundError("não achei '%s' na quarentena (veja listar_quarentena)" % nome[:80])
 
 
 def restaurar_da_quarentena(nome):
@@ -479,3 +513,22 @@ FERRAMENTAS = {f.nome: f for f in [
                "Lista o que está na quarentena e de onde veio.",
                Risco.VERDE, listar_quarentena, lambda: "listar a quarentena"),
 ]}
+
+
+def _como_frase(fn):
+    return lambda s: s if isinstance(s, str) else fn(s)
+
+
+_RESUMOS = {
+    "criar_arquivo": lambda s: "Pronto: criei o arquivo %s (%d caracteres)." % (s["criado"], s["caracteres"]),
+    "criar_planilha": lambda s: "Pronto: criei a planilha %s com %d aba(s) e %d linha(s)." % (s["criado"], s["abas"], s["linhas"]),
+    "preparar_compromisso": lambda s: ("Pronto: preparei o compromisso e abri o arquivo no seu app de agenda; importe lá para ele valer."
+                                       + (" Atenção: conflita com " + "; ".join(s["conflitos"]) + "." if s.get("conflitos") else "")),
+    "abrir_app": lambda s: "Pronto: abri o programa %s." % s["aberto"],
+    "abrir_site": lambda s: "Pronto: abri o site no navegador.",
+    "preparar_mensagem": lambda s: "Pronto: abri o rascunho de %s para %s. Confira o texto e aperte Enviar; eu não envio nada." % (s["canal"], s["destino"]),
+    "mover_para_quarentena": lambda s: "Pronto: movi para a quarentena (%s). Se quiser desfazer, peça para restaurar." % s["movido_para"],
+    "restaurar_da_quarentena": lambda s: "Pronto: restaurei o item para %s." % s["restaurado_para"],
+}
+for _n, _fn in _RESUMOS.items():
+    FERRAMENTAS[_n].resumo_ok = _como_frase(_fn)

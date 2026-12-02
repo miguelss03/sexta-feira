@@ -26,7 +26,7 @@ def listar_arquivos(subpasta=""):
         raise FileNotFoundError("essa pasta não existe dentro da pasta permitida")
     itens, ocultos = [], 0
     for p in sorted(alvo.iterdir(), key=lambda x: x.name.lower()):
-        if p.name.startswith(".") or p.name.lower().endswith(SEGREDOS):
+        if p.name.startswith((".", "~$")) or p.name.lower().endswith(SEGREDOS):
             ocultos += 1
             continue
         try:
@@ -155,14 +155,17 @@ def _ocorrencias(d0, regra, limite):
 def ler_agenda(dias=7):
     dias = max(1, min(int(dias), 60))
     raiz, _ = _resolver("")
-    arquivos = sorted(p for p in raiz.iterdir() if p.is_file() and p.name.lower().endswith(".ics"))
-    if not arquivos:
+    importados = sorted(p for p in raiz.iterdir() if p.is_file() and p.name.lower().endswith(".ics"))
+    pasta_pend = raiz / "compromissos"
+    pendentes = sorted(pasta_pend.glob("*.ics")) if pasta_pend.is_dir() else []
+    if not importados and not pendentes:
         raise FileNotFoundError("não achei nenhum arquivo .ics na pasta permitida. Exporte sua agenda e salve em %s" % raiz)
+    fontes = [(a, a.name[:-4]) for a in importados] + [(a, "Sexta-Feira (preparado, pendente de importar)") for a in pendentes]
+    arquivos = importados + pendentes
     ini = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     fim = ini + timedelta(days=dias)
     achados, vistos, nao_expandidos, cancelados = [], set(), 0, 0
-    for arq in arquivos:
-        calendario = arq.name[:-4]
+    for arq, calendario in fontes:
         eventos = _ler_eventos(arq.read_text(encoding="utf-8", errors="replace"))
         trocados = set()
         for e in eventos:
@@ -217,7 +220,7 @@ def ler_agenda(dias=7):
     aviso = "Fusos TZID são tratados como horário local."
     if nao_expandidos:
         aviso += " %d série(s) repetida(s) de regra complexa (ex.: 'toda 1ª segunda do mês') só aparecem se a primeira data cair no período." % nao_expandidos
-    return {"periodo_dias": dias, "arquivos_lidos": [a.name for a in arquivos], "total": len(achados),
+    return {"periodo_dias": dias, "arquivos_lidos": [a.name for a in arquivos], "compromissos_preparados_pendentes": len(pendentes), "total": len(achados),
             "eventos": achados[:60], "cancelados_ignorados": cancelados, "aviso": aviso}
 
 

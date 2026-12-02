@@ -1,4 +1,5 @@
 import inspect
+import re
 import time
 import traceback
 from pathlib import Path
@@ -8,30 +9,34 @@ from google import genai
 from google.genai import errors, types
 
 from .config import MODELOS, PLANO, PRECOS, TIMEOUT_MS
-from .promessa import prometeu
+from .promessa import MARCADOR, afirmou_feito, prometeu
 
-MAX_RODADAS = 6  # no máximo 6 idas e vindas com ferramentas por mensagem
-MAX_HISTORICO = 10  # limita o contexto recente para não estourar cota de tokens (429)
-TIMEOUT_EFETIVO_MS = min(max(TIMEOUT_MS, 25_000), 40_000)  # evita travar 90s por tentativa
-
+MAX_RODADAS = 6                  # no máximo 6 idas e vindas com ferramentas por mensagem
+RESPOSTA_LOCAL_APOS_ACAO = True  # depois de uma alteração bem-sucedida, o PROGRAMA confirma (mais rápido e sem risco de invenção)
 RAIZ = Path(__file__).resolve().parents[2]
 LOG_ERROS = RAIZ / "dados" / "erros.log"
-NUDGE = ("[sistema] Você disse que ia fazer algo, mas não chamou nenhuma ferramenta. Se o pedido era uma ação, "
-         "chame AGORA a ferramenta certa, sem explicar antes. Se não houver ferramenta para isso, diga com franqueza que não consegue.")
+NUDGE_PROMESSA = ("[sistema] Você disse que ia fazer algo, mas não chamou nenhuma ferramenta. Se o pedido era uma ação, "
+                  "chame AGORA a ferramenta certa, sem explicar antes. Se não houver ferramenta para isso, diga com franqueza que não consegue.")
+NUDGE_AFIRMOU = ("[sistema] Você afirmou que algo foi feito, mas nenhuma ferramenta que altera algo rodou com sucesso. "
+                 "Chame a ferramenta agora ou corrija a afirmação, dizendo com franqueza que nada foi feito.")
 _REDE = ("timeout", "connect", "remoteprotocol", "readerror", "writeerror", "networkerror", "disconnected", "protocolerror", "transport")
+_FRIO = {}  # modelo -> até quando evitar (quem acabou de dar 429/503 não é tentado de novo na hora)
 _cliente_cache = None
 
+_PRECISA = re.compile(
+    r"arquiv|pasta|planilh|agenda|compromiss|evento|reuni|marc[ae]|agend|\bcri|mov[ae]|restaur|quarentena|\babr|mensagem|whatsapp|zap|"
+    r"e-?mail|programa|aplicativo|\bapp\b|computador|\bcpu\b|mem[oó]ria|disco|espa[cç]o|processador|\bram\b|\buso\b|site|link|"
+    r"document|\blist|mostr|ferrament|calend|lembr|excel|notepad|calculadora|bloco de notas|confirm|\bsim\b|\bn[aã]o\b|\bpode\b|\bisso\b|\bok\b",
+    re.I)
 
-def _cliente(forcar_novo=False):
+
+def _cliente():
     global _cliente_cache
-    if _cliente_cache is None or forcar_novo:
+    if _cliente_cache is None:
         chave = keyring.get_password("sexta-feira", "google-gemini")
         if not chave:
             raise RuntimeError("Não encontrei a chave do Google no cofre do Windows. Guarde a chave de novo.")
-        _cliente_cache = genai.Client(
-            api_key=chave,
-            http_options=types.HttpOptions(timeout=TIMEOUT_EFETIVO_MS),
-        )
+        _cliente_cache = genai.Client(api_key=chave, http_options=types.HttpOptions(timeout=max(TIMEOUT_MS, 90_000)))
     return _cliente_cache
 
 
@@ -58,6 +63,30 @@ def _erro_de_rede(exc):
     return isinstance(exc, (TimeoutError, ConnectionError)) or any(k in nome for k in _REDE)
 
 
+def _esfriar(modelo, motivo):
+    segundos = {429: 60, 503: 20, 500: 20, 504: 20, 404: 3600}.get(motivo, 30)
+    _FRIO[modelo] = time.time() + segundos
+
+
+def _ordem(preferido):
+    base = list(MODELOS)
+    if preferido in base:
+        base.remove(preferido)
+        base.insert(0, preferido)
+    agora = time.time()
+    livres = [m for m in base if _FRIO.get(m, 0) <= agora]
+    return livres or base
+
+
+def _precisa_ferramentas(mensagens):
+    """Manda as ferramentas só quando o pedido parece precisar delas (economiza milhares de tokens por mensagem)."""
+    ultimo = mensagens[-1]["text"]
+    if len(ultimo.split()) <= 2 or _PRECISA.search(ultimo):
+        return True
+    anteriores = [m for m in mensagens[:-1] if m["role"] == "model"]
+    return bool(anteriores and "?" in anteriores[-1]["text"][-200:])
+
+
 def _declaracoes(registro):
     decls = []
     for f in registro.values():
@@ -79,21 +108,21 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
 
     executar(nome, args) -> {"resposta": dict para o modelo, "ui": dict para a tela}
     """
-    # Recorta o histórico mantendo sempre o início em uma mensagem do usuário
-    recentes = mensagens[-MAX_HISTORICO:] if len(mensagens) > MAX_HISTORICO else mensagens
-    while recentes and recentes[0].get("role") != "user":
-        recentes = recentes[1:]
-
     conteudo = [
         types.Content(role="user" if m["role"] == "user" else "model", parts=[types.Part(text=m["text"])])
-        for m in recentes
+        for m in mensagens
     ]
-    tem_ferramentas = bool(registro and executar)
-    kwargs = {"system_instruction": instrucao}
-    if tem_ferramentas:
-        kwargs["tools"] = [_declaracoes(registro)]
-        kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
-    config = types.GenerateContentConfig(**kwargs)
+    pode_ferramentas = bool(registro and executar)
+    usar_ferramentas = pode_ferramentas and _precisa_ferramentas(mensagens)
+
+    def montar_config(com_ferramentas):
+        kw = {"system_instruction": instrucao}
+        if com_ferramentas:
+            kw["tools"] = [_declaracoes(registro)]
+            kw["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+        return types.GenerateContentConfig(**kw)
+
+    config = montar_config(usar_ferramentas)
     try:
         cli = _cliente()
     except Exception as e:
@@ -102,20 +131,14 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
 
     tin_total = tout_total = 0
     ja_falou = False
+    mudou_ok = False
     falhas_total = []
     reforcos = 0
-    for rodada in range(MAX_RODADAS):
-        # Pequena pausa entre rodadas de ferramentas para evitar 429 no plano gratuito
-        if rodada > 0:
-            time.sleep(1.2)
-
+    preferido = None
+    for _rodada in range(MAX_RODADAS):
         resultado = None
         falhas = []
-        for idx, modelo in enumerate(MODELOS):
-            if idx > 0:
-                # Respiro curto antes de tentar o modelo de fallback
-                time.sleep(1.5)
-
+        for modelo in _ordem(preferido):
             partes, chamadas, enviou = [], [], False
             tin = tout = 0
             try:
@@ -141,6 +164,7 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
             except errors.APIError as e:
                 codigo = getattr(e, "code", None)
                 _registrar_erro(modelo, e)
+                _esfriar(modelo, codigo)
                 falhas.append(f"{modelo}: {codigo}")
                 falhas_total.append(f"{modelo}: erro {codigo}")
                 if enviou:
@@ -159,30 +183,36 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
                 if enviou:
                     yield ("erro", "A resposta foi cortada no meio (%s). Tente enviar de novo." % type(e).__name__)
                     return
-                if _erro_de_rede(e):  # conexão caiu ou deu timeout: renova o cliente HTTP e tenta o próximo modelo
+                if _erro_de_rede(e):  # demorou demais ou a conexão caiu: tenta o próximo modelo
+                    _esfriar(modelo, "rede")
                     falhas.append(rotulo)
                     falhas_total.append(rotulo)
-                    try:
-                        cli = _cliente(forcar_novo=True)
-                    except Exception:
-                        pass
                     continue
                 yield ("erro", "Erro inesperado (%s: %s). O detalhe completo ficou em dados/erros.log." % (type(e).__name__, str(e)[:160]))
                 return
         if resultado is None:
-            yield ("erro", "Todos os modelos estão ocupados, no limite ou demoraram demais agora (%s). Espere um minuto e tente de novo." % "; ".join(falhas))
+            if falhas and all("connect" in f.lower() for f in falhas):
+                yield ("erro", "Parece que o computador está sem internet: não consegui conectar ao Google. Confira a conexão e tente de novo.")
+            else:
+                yield ("erro", "Todos os modelos estão ocupados, no limite ou demoraram demais agora (%s). Espere um minuto e tente de novo." % "; ".join(falhas))
             return
 
         modelo, partes, chamadas, tin, tout = resultado
+        preferido = modelo  # nas próximas rodadas desta conversa, começa pelo modelo que funcionou
         tin_total += tin
         tout_total += tout
-        if not chamadas and tem_ferramentas and reforcos < 1:
+        if not chamadas and pode_ferramentas and reforcos < 1:
             texto_rodada = "".join(p.text for p in partes if getattr(p, "text", None)
                                    and not getattr(p, "thought", False) and not getattr(p, "function_call", None))
-            if prometeu(texto_rodada):  # prometeu agir e não chamou a ferramenta: pede de novo, uma vez só
+            promessa = prometeu(texto_rodada)
+            afirmou = (afirmou_feito(texto_rodada) or MARCADOR in texto_rodada.lower()) and not mudou_ok
+            if promessa or afirmou:  # prometeu ou afirmou sem agir: pede de novo, uma vez só (e liga as ferramentas, se estavam desligadas)
                 reforcos += 1
+                if not usar_ferramentas:
+                    usar_ferramentas = True
+                    config = montar_config(True)
                 conteudo.append(types.Content(role="model", parts=partes))
-                conteudo.append(types.Content(role="user", parts=[types.Part(text=NUDGE)]))
+                conteudo.append(types.Content(role="user", parts=[types.Part(text=NUDGE_AFIRMOU if afirmou and not promessa else NUDGE_PROMESSA)]))
                 continue
         if not chamadas:
             yield ("fim", {
@@ -198,10 +228,38 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
 
         conteudo.append(types.Content(role="model", parts=partes))  # mantém as partes originais do modelo
         respostas = []
+        frases, todas_prontas = [], True
         for ch in chamadas:
             r = executar(ch.name, dict(ch.args or {}))
-            yield ("ferramenta", r["ui"])
+            ui = r["ui"]
+            yield ("ferramenta", ui)
             respostas.append(types.Part.from_function_response(name=ch.name, response=r["resposta"]))
+            alterou = bool(ui.get("ok")) and ui.get("risco") in ("A", "R")
+            if alterou and ui.get("resumo") != "simulado":
+                mudou_ok = True
+            f = registro.get(ch.name) if registro else None
+            resumo = getattr(f, "resumo_ok", None) if f is not None else None
+            if alterou and resumo is not None:
+                try:
+                    frases.append(resumo(r["resposta"].get("dados")))
+                except Exception:
+                    todas_prontas = False
+            else:
+                todas_prontas = False
+        if RESPOSTA_LOCAL_APOS_ACAO and todas_prontas and frases:
+            if ja_falou:
+                yield ("texto", "\n\n")
+            yield ("texto", "\n".join(frases))
+            yield ("fim", {
+                "modelo": modelo,
+                "trocou": modelo != MODELOS[0],
+                "tin": tin_total,
+                "tout": tout_total,
+                "custo_usd": custo_usd(modelo, tin_total, tout_total),
+                "plano": PLANO,
+                "falhas": falhas_total[-3:],
+            })
+            return
         conteudo.append(types.Content(role="user", parts=respostas))
 
     yield ("erro", "Parei depois de %d usos de ferramentas seguidos, por segurança. Peça de novo, de forma mais específica." % MAX_RODADAS)

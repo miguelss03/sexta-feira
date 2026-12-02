@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
-from sexta_feira import acoes, ferramentas, gate, sessao, voz  # noqa: E402
+from sexta_feira import acoes, ferramentas, gate, promessa, sessao, voz  # noqa: E402
 
 total = falhas = 0
 
@@ -261,6 +261,77 @@ ok("R$ 1.500,00" in voz.limpar_para_fala("Custa R$ 1.500,00 hoje."), "limpar_par
 ok(voz.descartar_alucinacao("Legendas pela comunidade Amara.org"), "descarta alucinação típica do Whisper")
 ok(voz.descartar_alucinacao("sim sim sim sim sim sim sim"), "descarta repetição estranha")
 ok(not voz.descartar_alucinacao("quais são os meus compromissos de amanhã"), "frase normal não é descartada")
+
+print("11. Nomes parecidos, arquivo em uso e agenda com compromissos preparados")
+(PASTA / "contas-a-pagar.xlsx").write_text("x")
+(PASTA / "planilha-vendas.xlsx").write_text("y")
+(PASTA / "~$planilha-vendas.xlsx").write_text("trava do Excel")
+(PASTA / "relatorio-2025.txt").write_text("a")
+(PASTA / "relatorio-2026.txt").write_text("b")
+ok("contas-a-pagar.xlsx" in R["mover_para_quarentena"].frase(caminho="contas a pagar"), "'contas a pagar' acha contas-a-pagar.xlsx e a confirmação mostra o nome real")
+r = rodar("mover_para_quarentena", caminho="planilha-vendas")
+ok(r["ok"] and not (PASTA / "planilha-vendas.xlsx").exists(), "nome sem extensão ('planilha-vendas') acha o arquivo certo")
+ok(rodar("restaurar_da_quarentena", nome="planilha vendas")["ok"] and (PASTA / "planilha-vendas.xlsx").exists(), "restaurar por nome parecido funciona")
+r = rodar("mover_para_quarentena", caminho="relatorio")
+ok(not r["ok"] and "relatorio-2025.txt" in r["motivo"] and "relatorio-2026.txt" in r["motivo"], "nome ambíguo: não escolhe sozinho e lista os parecidos")
+r = rodar("mover_para_quarentena", caminho="nada parecido aqui")
+ok(not r["ok"] and "listar_arquivos" in r["motivo"] or "Parecidos" in r["motivo"], "nome inexistente: orienta o que fazer")
+nomes = [i["nome"] for i in rodar("listar_arquivos")["saida"]["itens"]]
+ok("~$planilha-vendas.xlsx" not in nomes and "planilha-vendas.xlsx" in nomes, "arquivos temporários do Office ficam escondidos")
+mover_original = acoes.shutil.move
+
+
+def em_uso(*a, **k):
+    raise PermissionError("em uso")
+
+
+acoes.shutil.move = em_uso
+r = rodar("mover_para_quarentena", caminho="contas-a-pagar.xlsx")
+acoes.shutil.move = mover_original
+ok(not r["ok"] and "aberto em outro programa" in r["motivo"] and (PASTA / "contas-a-pagar.xlsx").exists(), "arquivo aberto no Excel: mensagem clara e nada se perde")
+r = rodar("ler_agenda", dias=7)
+eventos = r["saida"]["eventos"]
+ok(any(e["titulo"] == "Call com cliente" and "pendente" in e["agenda"] for e in eventos), "a agenda mostra o compromisso que a Sexta-Feira preparou (pendente de importar)")
+ok(r["saida"]["compromissos_preparados_pendentes"] >= 1, "a resposta informa quantos estão pendentes")
+
+print("12. Detector: prometeu ou afirmou que fez, sem ter feito")
+for frase in ["O arquivo planilha-vendas.xlsx foi movido para a quarentena.", "Compromisso criado e aberto na tela.", "Eu movi o arquivo.",
+              "A planilha foi criada com sucesso.", "[ferramentas usadas nesta resposta: mover_para_quarentena (ok)]"]:
+    ok(promessa.afirmou_feito(frase), "reconhece afirmação: " + frase[:60])
+for frase in ["O arquivo já está aberto em outro programa. Feche o arquivo.", "A planilha não foi criada pois você não confirmou.", "Ainda não foi movido.",
+              "Posso criar uma planilha se quiser.", "Nada foi feito de verdade.", "Não achei o arquivo na pasta.", "Hoje é dia 1 de dezembro."]:
+    ok(not promessa.afirmou_feito(frase), "não confunde: " + frase[:60])
+ok(promessa.prometeu("Vou criar a planilha agora."), "reconhece promessa")
+ok(not promessa.prometeu("Posso criar a planilha."), "oferta não é promessa")
+ok(promessa.limpar_marcador("Pronto.\n[ferramentas usadas nesta resposta: x (ok)]") == "Pronto.", "limpa o registro falso do texto")
+
+print("13. Aviso na tela: afirmou que fez e só leu")
+
+
+def pensar_leu_e_afirmou(mensagens, instrucao, registro, executar):
+    yield ("ferramenta", executar("listar_arquivos", {})["ui"])
+    yield ("texto", "O arquivo foi movido para a quarentena.")
+    yield ("fim", {})
+
+
+def pensar_agiu_de_verdade(mensagens, instrucao, registro, executar):
+    yield ("ferramenta", executar("criar_arquivo", {"caminho": "fim-do-teste.txt", "conteudo": "ok"})["ui"])
+    yield ("texto", "Pronto: criei o arquivo.")
+    yield ("fim", {})
+
+
+def tipos_de(fn, resposta):
+    saida = []
+    for tipo, valor in sessao.transmitir([{"role": "user", "text": "x"}], "s", fn, R):
+        saida.append(tipo)
+        if tipo == "confirmar":
+            sessao.decidir(valor["id"], resposta)
+    return saida
+
+
+ok("aviso" in tipos_de(pensar_leu_e_afirmou, False), "só leu mas disse que moveu: aparece o aviso")
+ok("aviso" not in tipos_de(pensar_agiu_de_verdade, True), "criou de verdade e disse que criou: sem aviso")
+ok("aviso" in tipos_de(pensar_agiu_de_verdade, False), "recusado pela pessoa mas disse que criou: aparece o aviso")
 
 print()
 print("%d verificações, %d falha(s)." % (total, falhas))

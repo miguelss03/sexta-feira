@@ -71,6 +71,7 @@ class Ferramenta:
     frase: Callable[..., str]  # descreve a ação com os valores reais
     parametros: dict = field(default_factory=dict)  # nome -> (tipo "texto"|"inteiro", descrição)
     permite_sempre: bool = False  # amarela que pode virar 'sempre permitir' (nunca vermelha)
+    resumo_ok: Callable[[Any], str] = None  # frase pronta, feita pelo programa, para depois de uma ação bem-sucedida
 
 
 def registrar(evento: dict) -> None:
