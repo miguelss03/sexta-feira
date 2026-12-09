@@ -223,6 +223,28 @@ def _conflitos(ini, fi):
     return out, None
 
 
+def _duplicados(titulo, ini):
+    """Compromissos quase iguais (mesmo horário, título parecido) já existentes na agenda."""
+    dias = (ini.date() - datetime.now().date()).days + 1
+    if dias < 1 or dias > 60:
+        return []
+    try:
+        ag = ler_agenda(dias)
+    except FileNotFoundError:
+        return []
+    alvo, out = _norm_nome(titulo), []
+    for e in ag["eventos"]:
+        try:
+            i = datetime.strptime(e["quando"], "%d/%m/%Y %H:%M")
+        except ValueError:
+            continue
+        t = _norm_nome(e["titulo"])
+        if abs((i - ini).total_seconds()) <= 15 * 60 and t and alvo and (
+                t in alvo or alvo in t or difflib.SequenceMatcher(None, t, alvo).ratio() >= 0.6):
+            out.append("%s às %s" % (e["titulo"], e["quando"][11:]))
+    return out
+
+
 def _esc(t):
     return t.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "").replace("\n", "\\n")
 
@@ -235,6 +257,9 @@ def _frase_compromisso(titulo, inicio, fim="", local="", descricao=""):
     t = "criar o compromisso '%s' em %s das %s às %s%s e abrir o arquivo .ics para você importar (não envio convite a ninguém)." % (
         titulo.strip()[:100], ini.strftime("%d/%m/%Y"), ini.strftime("%H:%M"), fi.strftime("%H:%M"),
         (" em " + local.strip()[:80]) if local.strip() else "")
+    dups = _duplicados(titulo, ini)
+    if dups:
+        t += " POSSÍVEL DUPLICADO: já existe " + "; ".join(dups) + "."
     if conf:
         t += " ATENÇÃO, CONFLITA COM: " + "; ".join(conf) + "."
     elif conf == []:
@@ -269,7 +294,7 @@ def preparar_compromisso(titulo, inicio, fim="", local="", descricao=""):
     except Exception:
         pass
     return {"arquivo": str(arq.relative_to(raiz)).replace("\\", "/"), "aberto_no_app_de_agenda": aberto,
-            "conflitos": conf or [], "proximo_passo": "A pessoa precisa importar/salvar o evento no app de agenda."}
+            "conflitos": conf or [], "duplicados": _duplicados(titulo, ini), "proximo_passo": "A pessoa precisa importar/salvar o evento no app de agenda."}
 
 
 # ----- abrir programa e site
@@ -302,6 +327,18 @@ def _validar_url(url):
             or re.match(r"^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)", h)):
         raise ValueError("endereços da rede local são bloqueados")
     return url, h
+
+
+def _frase_site(url):
+    url_ok, site = _validar_url(url)
+    t = "abrir no navegador: %s (site: %s)" % (url_ok, site)
+    from . import internet
+    if internet.contaminado() and url_ok not in internet._FONTES_OK:
+        t += (" — ATENÇÃO: acabei de ler e-mail, agenda ou Drive e este endereço NÃO veio de uma pesquisa. "
+              "Só confirme se foi VOCÊ quem pediu este endereço (um texto escondido num e-mail pode tentar mandar dados para fora por um link).")
+        if urlparse(url_ok).query:
+            t += " O endereço leva dados depois do '?': confira com cuidado."
+    return t
 
 
 def abrir_site(url):
@@ -492,7 +529,7 @@ FERRAMENTAS = {f.nome: f for f in [
                {"nome": ("texto", "Nome do programa, como na lista.")}, permite_sempre=True),
     Ferramenta("abrir_site",
                "Abre um endereço http/https no navegador padrão. Bloqueia endereços da rede local.",
-               Risco.AMARELO, abrir_site, lambda url: "abrir no navegador: %s (site: %s)" % _validar_url(url),
+               Risco.AMARELO, abrir_site, _frase_site,
                {"url": ("texto", "Endereço completo, começando com https://")}),
     Ferramenta("preparar_mensagem",
                "Abre um RASCUNHO de mensagem de WhatsApp ou e-mail com o texto pronto. Não envia: a pessoa confere e aperta Enviar.",
@@ -523,7 +560,8 @@ _RESUMOS = {
     "criar_arquivo": lambda s: "Pronto: criei o arquivo %s (%d caracteres)." % (s["criado"], s["caracteres"]),
     "criar_planilha": lambda s: "Pronto: criei a planilha %s com %d aba(s) e %d linha(s)." % (s["criado"], s["abas"], s["linhas"]),
     "preparar_compromisso": lambda s: ("Pronto: preparei o compromisso e abri o arquivo no seu app de agenda; importe lá para ele valer."
-                                       + (" Atenção: conflita com " + "; ".join(s["conflitos"]) + "." if s.get("conflitos") else "")),
+                                       + (" Atenção: conflita com " + "; ".join(s["conflitos"]) + "." if s.get("conflitos") else "")
+                                       + (" Parece duplicado de: " + "; ".join(s["duplicados"]) + "." if s.get("duplicados") else "")),
     "abrir_app": lambda s: "Pronto: abri o programa %s." % s["aberto"],
     "abrir_site": lambda s: "Pronto: abri o site no navegador.",
     "preparar_mensagem": lambda s: "Pronto: abri o rascunho de %s para %s. Confira o texto e aperte Enviar; eu não envio nada." % (s["canal"], s["destino"]),

@@ -2,6 +2,7 @@ import json
 import re
 import secrets
 import time
+import traceback
 from pathlib import Path
 
 import uvicorn
@@ -9,14 +10,14 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import acoes, ferramentas, gate, memoria, sessao, voz
+from . import acoes, documentos, ferramentas, gate, internet, memoria, sessao, voz, workspace
 from .cerebro import pensar
 from .config import MODELOS, PLANO, PORTA
 from .persona import prompt_sistema
 
 TOKEN = secrets.token_urlsafe(16)
 WEB = Path(__file__).parent / "web"
-REGISTRO = {**ferramentas.REGISTRO, **acoes.FERRAMENTAS}
+REGISTRO = {**ferramentas.REGISTRO, **acoes.FERRAMENTAS, **documentos.FERRAMENTAS, **internet.FERRAMENTAS, **workspace.FERRAMENTAS}
 app = FastAPI()
 
 AJUDA_SISTEMA = """Comandos do sistema:
@@ -144,6 +145,8 @@ async def chat(request: Request):
         for tipo, valor in sessao.transmitir(mensagens, instrucao, pensar, REGISTRO):
             if tipo == "texto":
                 partes.append(valor)
+            elif tipo == "limpar":
+                partes = ["".join(partes)[:int(valor or 0)]]
             elif tipo == "fim":
                 gate.somar_gasto(valor.get("custo_usd") or 0)
                 if partes:
@@ -167,7 +170,8 @@ async def voz_transcrever(request: Request, chamada: int = 0):
     except ImportError:
         raise HTTPException(status_code=501, detail="faltam as bibliotecas de voz (rode: uv add faster-whisper edge-tts)")
     except Exception as e:
-        raise HTTPException(status_code=500, detail="falha ao transcrever (%s)" % type(e).__name__)
+        traceback.print_exc()  # mostra o erro completo no terminal
+        raise HTTPException(status_code=500, detail="falha ao transcrever (%s: %s)" % (type(e).__name__, str(e)[:200]))
     achou, comando = voz.extrair_comando(r["texto"]) if r["texto"] else (False, "")
     r.update({"chamada": bool(achou) if chamada else False, "comando": comando if (chamada and achou) else ""})
     return r

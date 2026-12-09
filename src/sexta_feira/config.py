@@ -16,7 +16,7 @@ PRECOS = {
 # "gratuito" ou "pago". No gratuito, o custo real e zero, mas o Google pode usar o conteudo para melhorar produtos.
 PLANO = "gratuito"
 
-TIMEOUT_MS = 60_000
+TIMEOUT_MS = 40_000  # espera máxima por resposta de cada modelo; passou disso, tenta o próximo (antes eram 90 s por tentativa)
 PORTA = 8765
 
 # ---- Voz (Fase 5)

@@ -9,7 +9,7 @@ from google import genai
 from google.genai import errors, types
 
 from .config import MODELOS, PLANO, PRECOS, TIMEOUT_MS
-from .promessa import MARCADOR, afirmou_feito, prometeu
+from .promessa import FiltroMarcador, afirmou_feito, limpar_marcador, prometeu
 
 MAX_RODADAS = 6                  # no máximo 6 idas e vindas com ferramentas por mensagem
 RESPOSTA_LOCAL_APOS_ACAO = True  # depois de uma alteração bem-sucedida, o PROGRAMA confirma (mais rápido e sem risco de invenção)
@@ -21,12 +21,41 @@ NUDGE_AFIRMOU = ("[sistema] Você afirmou que algo foi feito, mas nenhuma ferram
                  "Chame a ferramenta agora ou corrija a afirmação, dizendo com franqueza que nada foi feito.")
 _REDE = ("timeout", "connect", "remoteprotocol", "readerror", "writeerror", "networkerror", "disconnected", "protocolerror", "transport")
 _FRIO = {}  # modelo -> até quando evitar (quem acabou de dar 429/503 não é tentado de novo na hora)
+_PREF = {"modelo": None, "ate": 0.0}  # o último modelo que respondeu fica como primeiro por uns minutos (evita esperar 503/timeout em toda mensagem)
+PREFERIDO_MIN = 180
+_GRUPOS = {
+    "arquivos": (re.compile(r"arquiv|pasta|planilh|excel|\bpdf\b|\bword\b|docx|\btexto|c[eé]lula|coluna|\blinha|vers[aã]o|restaur|quarentena|renome|\bcopi|"
+                            r"\bler\b|\bleia\b|\bleio\b|resum|\bbusc|procur|\bach[ea]|document|\bedit|troque|trocar|substitu|\balter|conte[uú]do|"
+                            r"\bcri|mov[ae]|desfa[zç]|\bvolt|categoria|aba\b|\.xlsx|\.docx|\.csv", re.I),
+                 {"listar_arquivos", "ler_arquivo", "buscar_nos_arquivos", "listar_versoes", "editar_texto", "editar_celula", "editar_celulas",
+                  "acrescentar_linha", "acrescentar_linhas", "copiar_arquivo", "renomear_arquivo", "restaurar_versao", "criar_arquivo",
+                  "criar_planilha", "mover_para_quarentena", "restaurar_da_quarentena", "listar_quarentena"}),
+    "agenda": (re.compile(r"agenda|compromiss|evento|reuni|\bmarc[ae]|agend|calend|lembr", re.I),
+               {"ler_agenda", "preparar_compromisso", "agenda_google", "criar_evento_google"}),
+    "web": (re.compile(r"pesquis|\bweb\b|internet|not[ií]cia|\bgoogle\b|\bsite\b|\blink\b|http|www\.|\bacha[ar]? (na|no|sobre)|\bquem [ée]\b|\bquanto (custa|est[aá])|cota[cç][aã]o|pre[cç]o", re.I),
+            {"pesquisar_web", "ler_pagina"}),
+    "google": (re.compile(r"e-?mail|gmail|inbox|caixa de entrada|rascunho|\benvi[ae]|\bresponda?\b|\bdrive\b|\bcc\b|remetente|anexo", re.I),
+               {"listar_emails", "ler_email", "criar_rascunho_email", "enviar_email", "buscar_drive", "ler_drive", "agenda_google", "criar_evento_google"}),
+    "sistema": (re.compile(r"programa|aplicativo|\bapp\b|computador|\bcpu\b|mem[oó]ria|disco|espa[cç]o|processador|\bram\b|\buso\b|site|link|"
+                           r"mensagem|whatsapp|zap|e-?mail|\babr|excel|notepad|calculadora|bloco de notas", re.I),
+                {"listar_apps", "relatorio_uso", "abrir_app", "abrir_site", "preparar_mensagem"}),
+}
 _cliente_cache = None
+# pedido de AÇÃO (verbo no imperativo): o texto do modelo fica retido até sabermos que ele chamou a ferramenta,
+# e, se ele disser que fez sem fazer, a nova tentativa OBRIGA uma chamada de ferramenta
+_ACAO = re.compile(
+    r"\b(crie|cria|criar|envie|envia|enviar|mande|manda|mandar|mova|move|mover|edite|edita|editar|altere|altera|alterar|troque|troca|trocar|"
+    r"marque|marca|marcar|agende|agendar|renomeie|renomear|copie|copiar|restaure|restaurar|acrescente|acrescentar|adicione|adiciona|adicionar|"
+    r"abra|abre|abrir|prepare|prepara|preparar|gere|gerar|monte|montar|desfa[cç]a|desfazer|coloque|coloca|colocar|substitua|substituir)\b", re.I)
+_MARCA_HIST = re.compile(r"\[ferramentas usadas[^\]]*\]", re.I)
 
 _PRECISA = re.compile(
     r"arquiv|pasta|planilh|agenda|compromiss|evento|reuni|marc[ae]|agend|\bcri|mov[ae]|restaur|quarentena|\babr|mensagem|whatsapp|zap|"
     r"e-?mail|programa|aplicativo|\bapp\b|computador|\bcpu\b|mem[oó]ria|disco|espa[cç]o|processador|\bram\b|\buso\b|site|link|"
-    r"document|\blist|mostr|ferrament|calend|lembr|excel|notepad|calculadora|bloco de notas|confirm|\bsim\b|\bn[aã]o\b|\bpode\b|\bisso\b|\bok\b",
+    r"document|\blist|mostr|ferrament|calend|lembr|excel|notepad|calculadora|bloco de notas|confirm|\bsim\b|\bn[aã]o\b|\bpode\b|\bisso\b|\bok\b|"
+    r"\bler\b|\bleia\b|\bleio\b|resum|\bpdf\b|\bword\b|docx|\btexto|c[eé]lula|coluna|\blinha|troque|trocar|substitu|\bedit|\balter|renome|\bcopi|"
+    r"\bbusc|procur|\bach[ea]|conte[uú]do|vers[aã]o|desfa[zç]|\bvolt|pesquis|\bweb\b|internet|not[ií]cia|gmail|inbox|rascunho|\bdrive\b|\bgoogle\b|"
+    r"\benvi[ae]|\bresponda?\b|cota[cç][aã]o|pre[cç]o|\bquem [ée]\b|\bquanto (custa|est[aá])",
     re.I)
 
 
@@ -36,7 +65,7 @@ def _cliente():
         chave = keyring.get_password("sexta-feira", "google-gemini")
         if not chave:
             raise RuntimeError("Não encontrei a chave do Google no cofre do Windows. Guarde a chave de novo.")
-        _cliente_cache = genai.Client(api_key=chave, http_options=types.HttpOptions(timeout=max(TIMEOUT_MS, 90_000)))
+        _cliente_cache = genai.Client(api_key=chave, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
     return _cliente_cache
 
 
@@ -64,11 +93,18 @@ def _erro_de_rede(exc):
 
 
 def _esfriar(modelo, motivo):
-    segundos = {429: 60, 503: 20, 500: 20, 504: 20, 404: 3600}.get(motivo, 30)
+    segundos = {429: 90, 503: 90, 500: 60, 504: 120, "rede": 240, 404: 3600, "vazio": 30}.get(motivo, 60)
     _FRIO[modelo] = time.time() + segundos
 
 
+def _lembrar_modelo(modelo):
+    _PREF["modelo"] = modelo if modelo != MODELOS[0] else None
+    _PREF["ate"] = time.time() + PREFERIDO_MIN
+
+
 def _ordem(preferido):
+    if preferido is None and _PREF["modelo"] and time.time() < _PREF["ate"]:
+        preferido = _PREF["modelo"]
     base = list(MODELOS)
     if preferido in base:
         base.remove(preferido)
@@ -85,6 +121,26 @@ def _precisa_ferramentas(mensagens):
         return True
     anteriores = [m for m in mensagens[:-1] if m["role"] == "model"]
     return bool(anteriores and "?" in anteriores[-1]["text"][-200:])
+
+
+def _filtrar(registro, texto, anterior=""):
+    """Manda só o grupo de ferramentas do assunto (arquivos, agenda, sistema). Sem pista clara, manda todas.
+    Também mantém o grupo usado na resposta anterior (ex.: 'leia o primeiro' depois de buscar_drive continua com o Drive)."""
+    if len(texto.split()) <= 3:
+        return registro
+    nomes = set()
+    for rx, grupo in _GRUPOS.values():
+        if rx.search(texto):
+            nomes |= grupo
+    if not nomes:
+        return registro
+    marca = " ".join(_MARCA_HIST.findall(anterior or ""))
+    if marca:
+        for _rx, grupo in _GRUPOS.values():
+            if any(n in marca for n in grupo):
+                nomes |= grupo
+    sub = {n: f for n, f in registro.items() if n in nomes}
+    return sub or registro
 
 
 def _declaracoes(registro):
@@ -112,17 +168,36 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
         types.Content(role="user" if m["role"] == "user" else "model", parts=[types.Part(text=m["text"])])
         for m in mensagens
     ]
+    t0 = time.time()
     pode_ferramentas = bool(registro and executar)
     usar_ferramentas = pode_ferramentas and _precisa_ferramentas(mensagens)
+    ultimo = mensagens[-1]["text"]
+    anterior = next((m["text"] for m in reversed(mensagens[:-1]) if m["role"] == "model"), "")
+    acao = pode_ferramentas and bool(_ACAO.search(ultimo))
 
-    def montar_config(com_ferramentas):
+    reg_rodada = _filtrar(registro, ultimo, anterior) if pode_ferramentas else registro
+
+    def montar_config(com_ferramentas, completo=False, forcar=False):
         kw = {"system_instruction": instrucao}
         if com_ferramentas:
-            kw["tools"] = [_declaracoes(registro)]
+            reg = registro if completo else reg_rodada
+            kw["tools"] = [_declaracoes(reg)]
             kw["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+            if forcar:  # o modelo disse que fez sem fazer: agora ele É OBRIGADO a chamar uma ferramenta (o clique da pessoa continua valendo)
+                try:
+                    kw["tool_config"] = types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
+                        mode="ANY", allowed_function_names=sorted(reg)))
+                except Exception:
+                    pass  # versão da biblioteca sem esse recurso: fica só o pedido de reforço
         return types.GenerateContentConfig(**kw)
 
+    def fim_info(modelo):
+        return {"modelo": modelo, "trocou": modelo != MODELOS[0], "tin": tin_total, "tout": tout_total,
+                "custo_usd": custo_usd(modelo, tin_total, tout_total), "plano": PLANO, "falhas": falhas_total[-3:],
+                "segundos": round(time.time() - t0, 1)}
+
     config = montar_config(usar_ferramentas)
+    forcado = (False, False)
     try:
         cli = _cliente()
     except Exception as e:
@@ -131,6 +206,7 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
 
     tin_total = tout_total = 0
     ja_falou = False
+    enviados = 0  # quantos caracteres já foram para a tela (para poder apagar só o desta rodada)
     mudou_ok = False
     falhas_total = []
     reforcos = 0
@@ -138,9 +214,16 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
     for _rodada in range(MAX_RODADAS):
         resultado = None
         falhas = []
+        reter = acao and reforcos < 1   # pedido de ação: só mostra o texto quando souber que não é uma afirmação falsa
+        inicio_rodada = enviados
+        retido = []
+        ja_falou_antes = ja_falou
         for modelo in _ordem(preferido):
             partes, chamadas, enviou = [], [], False
+            retido = []
+            teve_texto = False
             tin = tout = 0
+            filtro = FiltroMarcador()
             try:
                 for pedaco in cli.models.generate_content_stream(model=modelo, contents=conteudo, config=config):
                     u = pedaco.usage_metadata
@@ -154,11 +237,37 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
                             if getattr(p, "function_call", None):
                                 chamadas.append(p.function_call)
                             elif p.text and not getattr(p, "thought", False):
-                                if not enviou and ja_falou:
-                                    yield ("texto", "\n\n")  # separa o texto de rodadas diferentes
-                                enviou = True
-                                ja_falou = True
-                                yield ("texto", p.text)
+                                limpo = filtro.alimentar(p.text)  # o registro falso '[ferramentas usadas ...]' não vai para a tela
+                                if limpo:
+                                    teve_texto = teve_texto or bool(limpo.strip())
+                                    if reter:
+                                        retido.append(limpo)
+                                        continue
+                                    if not enviou and ja_falou:
+                                        yield ("texto", "\n\n")  # separa o texto de rodadas diferentes
+                                        enviados += 2
+                                    enviou = True
+                                    ja_falou = True
+                                    enviados += len(limpo)
+                                    yield ("texto", limpo)
+                resto = filtro.finalizar()
+                if resto:
+                    teve_texto = teve_texto or bool(resto.strip())
+                    if reter:
+                        retido.append(resto)
+                    else:
+                        if not enviou and ja_falou:
+                            yield ("texto", "\n\n")
+                            enviados += 2
+                        enviou = True
+                        ja_falou = True
+                        enviados += len(resto)
+                        yield ("texto", resto)
+                if not chamadas and not teve_texto:  # resposta vazia: tenta o próximo modelo em vez de deixar a pessoa sem resposta
+                    falhas.append("%s: resposta vazia" % modelo)
+                    falhas_total.append("%s: resposta vazia" % modelo)
+                    _esfriar(modelo, "vazio")
+                    continue
                 resultado = (modelo, partes, chamadas, tin, tout)
                 break
             except errors.APIError as e:
@@ -199,31 +308,41 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
 
         modelo, partes, chamadas, tin, tout = resultado
         preferido = modelo  # nas próximas rodadas desta conversa, começa pelo modelo que funcionou
+        _lembrar_modelo(modelo)
         tin_total += tin
         tout_total += tout
         if not chamadas and pode_ferramentas and reforcos < 1:
             texto_rodada = "".join(p.text for p in partes if getattr(p, "text", None)
                                    and not getattr(p, "thought", False) and not getattr(p, "function_call", None))
+            texto_rodada = limpar_marcador(texto_rodada)
             promessa = prometeu(texto_rodada)
-            afirmou = (afirmou_feito(texto_rodada) or MARCADOR in texto_rodada.lower()) and not mudou_ok
+            afirmou = afirmou_feito(texto_rodada) and not mudou_ok
             if promessa or afirmou:  # prometeu ou afirmou sem agir: pede de novo, uma vez só (e liga as ferramentas, se estavam desligadas)
                 reforcos += 1
-                if not usar_ferramentas:
-                    usar_ferramentas = True
-                    config = montar_config(True)
+                if enviados > inicio_rodada:  # o texto falso já foi para a tela: apaga só o desta rodada (e para a fala)
+                    yield ("limpar", inicio_rodada)
+                    enviados = inicio_rodada
+                    ja_falou = ja_falou_antes
+                completo = not usar_ferramentas
+                config = montar_config(True, completo=completo, forcar=acao)
+                forcado = (acao, completo)
+                usar_ferramentas = True
                 conteudo.append(types.Content(role="model", parts=partes))
                 conteudo.append(types.Content(role="user", parts=[types.Part(text=NUDGE_AFIRMOU if afirmou and not promessa else NUDGE_PROMESSA)]))
                 continue
+        if retido:  # não era afirmação falsa: agora pode mostrar
+            texto_retido = "".join(retido)
+            if ja_falou:
+                yield ("texto", "\n\n")
+                enviados += 2
+            ja_falou = True
+            enviados += len(texto_retido)
+            yield ("texto", texto_retido)
+        if forcado[0] and chamadas:
+            config = montar_config(True, completo=forcado[1])  # depois da chamada obrigatória, volta ao normal (sem forçar de novo)
+            forcado = (False, forcado[1])
         if not chamadas:
-            yield ("fim", {
-                "modelo": modelo,
-                "trocou": modelo != MODELOS[0],
-                "tin": tin_total,
-                "tout": tout_total,
-                "custo_usd": custo_usd(modelo, tin_total, tout_total),
-                "plano": PLANO,
-                "falhas": falhas_total[-3:],
-            })
+            yield ("fim", fim_info(modelo))
             return
 
         conteudo.append(types.Content(role="model", parts=partes))  # mantém as partes originais do modelo
@@ -250,15 +369,7 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
             if ja_falou:
                 yield ("texto", "\n\n")
             yield ("texto", "\n".join(frases))
-            yield ("fim", {
-                "modelo": modelo,
-                "trocou": modelo != MODELOS[0],
-                "tin": tin_total,
-                "tout": tout_total,
-                "custo_usd": custo_usd(modelo, tin_total, tout_total),
-                "plano": PLANO,
-                "falhas": falhas_total[-3:],
-            })
+            yield ("fim", fim_info(modelo))
             return
         conteudo.append(types.Content(role="user", parts=respostas))
 
