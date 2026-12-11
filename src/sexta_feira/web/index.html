@@ -28,6 +28,9 @@ header b{color:var(--ac);font-size:18px}
 .conf-b .sempre{background:transparent;color:var(--ac);border:1px solid var(--ac)}
 .aviso-acao{align-self:flex-start;max-width:780px;border:2px solid #e0a800;border-radius:10px;padding:8px 12px;font-size:13px}
 .erro{align-self:flex-start;color:var(--err);border:1px solid var(--err);background:transparent}
+.aviso-auto{align-self:flex-start;max-width:780px;border:2px solid #2e9e5b;border-radius:12px;padding:10px 14px;background:var(--card);white-space:pre-wrap;line-height:1.45}
+.aviso-auto .t{font-weight:bold;color:#2e9e5b;margin-bottom:4px}
+#notif{background:transparent;color:var(--ac);border:1px solid var(--ac);padding:2px 8px;font-size:12px;margin-left:8px}
 #barraVoz{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 16px;border-top:1px solid var(--bd);font-size:13px}
 #barraVoz button{padding:6px 12px}
 #barraVoz select{padding:5px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font:inherit}
@@ -46,7 +49,7 @@ button{padding:0 18px;border-radius:10px;border:0;background:var(--ac);color:#ff
 </style>
 </head>
 <body>
-<header><b>Sexta-Feira</b><div id="aviso"></div><div id="aviso2" style="font-size:12px;color:var(--mut)">Comandos: "lembra que ...", /fatos, /buscar, /log, /modo, /simulacao ou /ajuda.</div></header>
+<header><b>Sexta-Feira</b><div id="aviso"></div><div id="aviso2" style="font-size:12px;color:var(--mut)">Comandos: "lembra que ...", /fatos, /buscar, /log, /rotinas, /bomdia, /modo, /simulacao ou /ajuda.<button type="button" id="notif">Ativar notificações do Windows</button></div></header>
 <div id="chat"></div>
 <div id="barraVoz">
 <button type="button" id="mic">Falar</button>
@@ -668,6 +671,66 @@ if ("speechSynthesis" in window) speechSynthesis.getVoices();
 atualizarBotoes();
 mostrarContadores();
 // ===================== fim da voz =====================
+
+// ===================== AVISOS AUTOMÁTICOS (Fase 8) =====================
+// Lembretes, bom-dia e alertas chegam do programa. Eles NÃO entram no histórico da conversa (não viram pedido para o modelo).
+const AV = {vistos: new Set(), fila: []};
+function bip() {
+  try {
+    const c = new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.18].forEach((t, i) => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.frequency.value = i ? 1046 : 784; g.gain.value = 0.08;
+      o.connect(g); g.connect(c.destination); o.start(c.currentTime + t); o.stop(c.currentTime + t + 0.14);
+    });
+    setTimeout(() => c.close(), 600);
+  } catch (e) {}
+}
+function mostrarAviso(a) {
+  const d = document.createElement("div");
+  d.className = "aviso-auto";
+  const t = document.createElement("div");
+  t.className = "t";
+  t.textContent = "🔔 " + a.titulo + " · " + a.quando;
+  const c = document.createElement("div");
+  c.textContent = a.texto;
+  d.appendChild(t); d.appendChild(c);
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  bip();
+  if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+    try { new Notification("Sexta-Feira: " + a.titulo, {body: a.texto.slice(0, 240)}); } catch (e) {}
+  }
+  if (saidaVoz() !== "off") AV.fila.push(a.titulo === "Bom dia" ? a.texto.split("\n").slice(0, 6).join(". ") : a.titulo + ". " + a.texto);
+}
+function falarAvisos() {
+  if (ctl || !AV.fila.length || FALA.fila.length || FALA.rodando || VOZ.falando) return;  // não fala por cima da conversa
+  const txt = AV.fila.shift();
+  alimentarFala(txt.replace(/[•]/g, "") + "\n");
+  finalizarFala();
+}
+async function buscarAvisos() {
+  try {
+    const r = await fetch("/api/avisos", {headers: {"X-Token": token}});
+    if (!r.ok) return;
+    const {avisos} = await r.json();
+    const novos = (avisos || []).filter(a => !AV.vistos.has(a.id));
+    novos.forEach(a => { AV.vistos.add(a.id); mostrarAviso(a); });
+    if (novos.length) {
+      fetch("/api/avisos/visto", {method: "POST", headers: {"Content-Type": "application/json", "X-Token": token},
+        body: JSON.stringify({ids: novos.map(a => a.id)})}).catch(() => {});
+    }
+  } catch (e) {}
+  falarAvisos();
+}
+el("notif").addEventListener("click", () => {
+  if (!("Notification" in window)) { el("notif").textContent = "Navegador sem notificações"; return; }
+  Notification.requestPermission().then(p => { el("notif").textContent = p === "granted" ? "Notificações ativadas" : "Notificações bloqueadas"; });
+});
+if ("Notification" in window && Notification.permission === "granted") el("notif").textContent = "Notificações ativadas";
+buscarAvisos();
+setInterval(buscarAvisos, 15000);
+// ===================== fim dos avisos =====================
 entrada.focus();
 </script>
 </body>

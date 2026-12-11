@@ -285,17 +285,29 @@ def _limpar_cabecalho(v, nome):
 
 
 # ---------------------------------------------------------------- Gmail (leitura)
+def _meta_email(mid):
+    d = _get(GMAIL + "/messages/" + mid, {"format": "metadata", "metadataHeaders": ["From", "Subject"]})
+    h = {x["name"].lower(): x["value"] for x in d.get("payload", {}).get("headers", [])}
+    return {"id": d["id"], "de": h.get("from", "")[:80], "assunto": h.get("subject", "(sem assunto)")[:120],
+            "data": _local(datetime.fromtimestamp(int(d.get("internalDate", 0)) / 1000)),
+            "nao_lido": "UNREAD" in d.get("labelIds", []), "trecho": (d.get("snippet") or "")[:160]}
+
+
+def _emails_bruto(q, n):
+    """Lista sem marcar 'leu e-mail' (usada pelo bom-dia, que não passa pelo modelo). Busca os detalhes em paralelo."""
+    lista = _get(GMAIL + "/messages", {"q": q, "maxResults": n})
+    ids = [m["id"] for m in lista.get("messages", [])[:n]]
+    if len(ids) <= 1:
+        return [_meta_email(i) for i in ids]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(5, len(ids))) as ex:
+        return list(ex.map(_meta_email, ids))
+
+
 def listar_emails(busca="", max_resultados=8):
     n = max(1, min(int(max_resultados), 15))
     q = (busca or "").strip()[:200] or "in:inbox"
-    lista = _get(GMAIL + "/messages", {"q": q, "maxResults": n})
-    itens = []
-    for m in lista.get("messages", [])[:n]:
-        d = _get(GMAIL + "/messages/" + m["id"], {"format": "metadata", "metadataHeaders": ["From", "Subject"]})
-        h = {x["name"].lower(): x["value"] for x in d.get("payload", {}).get("headers", [])}
-        itens.append({"id": d["id"], "de": h.get("from", "")[:80], "assunto": h.get("subject", "(sem assunto)")[:120],
-                      "data": _local(datetime.fromtimestamp(int(d.get("internalDate", 0)) / 1000)),
-                      "nao_lido": "UNREAD" in d.get("labelIds", []), "trecho": (d.get("snippet") or "")[:160]})
+    itens = _emails_bruto(q, n)
     internet.contaminar()
     return {"busca": q, "total": len(itens), "emails": itens, "aviso": AVISO_DADO,
             "dica": "Para ver o texto completo de um e-mail, use ler_email com o 'id'."}
@@ -319,12 +331,44 @@ def _anexos(p, acc):
     return acc
 
 
-def ler_email(id, inicio=0, max_caracteres=4000):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", (id or "").strip()):
-        raise ValueError("código de e-mail inválido (veja listar_emails)")
+_CITACAO = re.compile(r"^\s*(?:(?:Em|On)\s.{5,200}?(?:escreveu|wrote)\s*:|-{2,}\s*(?:Mensagem original|Original Message|Forwarded message|Mensagem encaminhada)\s*-{2,}|"
+                      r"(?:De|From):\s.+\n\s*(?:Enviad[oa]|Sent|Data|Date)\s*:)", re.I | re.M)
+_RODAPE = re.compile(r"^(?:--\s*$|_{5,}|Enviado do meu |Sent from my |Esta mensagem.{0,40}confidencial|This (?:e-?mail|message).{0,40}confidential|"
+                     r"Para (?:cancelar|descadastrar|deixar de receber)|(?:To )?unsubscribe|Cancelar inscri)", re.I | re.M)
+
+
+def _essencial(texto):
+    """Só o que importa do e-mail (menos tokens = resposta mais rápida no plano gratuito):
+    tira a conversa citada, rodapés, assinaturas e endereços longos; nada é apagado no Gmail."""
+    t = texto.replace("\r", "")
+    cortes = []
+    m = _CITACAO.search(t)
+    if m and m.start() > 40:
+        t = t[:m.start()].rstrip()
+        cortes.append("conversa anterior citada")
+    m = _RODAPE.search(t)
+    if m and m.start() > 40:
+        t = t[:m.start()].rstrip()
+        cortes.append("rodapé/assinatura")
+    t = "\n".join(l for l in t.split("\n") if not l.lstrip().startswith(">"))
+    t = re.sub(r"https?://\S{60,}", lambda x: x.group(0)[:40] + "…", t)
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    t = re.sub(r"\n{3,}", "\n\n", t).strip()
+    return t, cortes
+
+
+def ler_email(id, inicio=0, max_caracteres=2500):
+    id = (id or "").strip()
+    if id.lower() in ("ultimo", "último", "mais_recente", "recente"):  # uma chamada a menos: 'leia meu último e-mail' vai direto
+        ultimos = _get(GMAIL + "/messages", {"q": "in:inbox", "maxResults": 1}).get("messages", [])
+        if not ultimos:
+            raise ValueError("a caixa de entrada está vazia")
+        id = ultimos[0]["id"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", id):
+        raise ValueError("código de e-mail inválido (veja listar_emails, ou use 'ultimo')")
     inicio = max(0, int(inicio))
     mx = max(500, min(int(max_caracteres), 12000))
-    d = _get(GMAIL + "/messages/" + id.strip(), {"format": "full"})
+    d = _get(GMAIL + "/messages/" + id, {"format": "full"})
     h = {x["name"].lower(): x["value"] for x in d.get("payload", {}).get("headers", [])}
     pl = d.get("payload", {})
     dados = _achar_corpo(pl, "text/plain")
@@ -333,14 +377,17 @@ def ler_email(id, inicio=0, max_caracteres=4000):
     else:
         dados = _achar_corpo(pl, "text/html")
         texto = internet._html_para_texto(_b64(dados).decode("utf-8", "replace"))[1] if dados else (d.get("snippet") or "")
-    texto = re.sub(r"\n{3,}", "\n\n", texto.replace("\r", "")).strip()
+    texto, cortes = _essencial(texto)
     trecho = texto[inicio:inicio + mx]
     fim = inicio + len(trecho)
     internet.contaminar()
-    return {"id": d["id"], "de": h.get("from", "")[:100], "para": h.get("to", "")[:150], "cc": h.get("cc", "")[:150],
-            "assunto": h.get("subject", "")[:150], "data": _local(datetime.fromtimestamp(int(d.get("internalDate", 0)) / 1000)),
-            "anexos": _anexos(pl, [])[:10], "total_caracteres": len(texto), "inicio": inicio, "fim": fim,
-            "continua_em": fim if fim < len(texto) else None, "texto": trecho, "aviso": AVISO_DADO}
+    r = {"id": d["id"], "de": h.get("from", "")[:100], "para": h.get("to", "")[:150], "cc": h.get("cc", "")[:150],
+         "assunto": h.get("subject", "")[:150], "data": _local(datetime.fromtimestamp(int(d.get("internalDate", 0)) / 1000)),
+         "anexos": _anexos(pl, [])[:10], "total_caracteres": len(texto), "inicio": inicio, "fim": fim,
+         "continua_em": fim if fim < len(texto) else None, "texto": trecho, "aviso": AVISO_DADO}
+    if cortes:
+        r["resumido"] = "Deixei de fora: %s (ainda está no Gmail)." % ", ".join(cortes)
+    return r
 
 
 # ---------------------------------------------------------------- Gmail (escrita)
@@ -414,11 +461,16 @@ def _momento(s):
     raise ValueError("data e hora no formato AAAA-MM-DD HH:MM (ex.: 2026-12-10 14:30)")
 
 
+def _itens_agenda(ini, fim, maximo=40):
+    """Eventos crus do calendário principal (sem marcar 'leu a agenda'; usado pelos avisos automáticos)."""
+    return _get(CALENDARIO + "/events", {"timeMin": ini.isoformat(), "timeMax": fim.isoformat(),
+                                         "singleEvents": "true", "orderBy": "startTime", "maxResults": maximo})
+
+
 def agenda_google(dias=7):
     dias = max(1, min(int(dias), 60))
     ini = datetime.now().astimezone()
-    r = _get(CALENDARIO + "/events", {"timeMin": ini.isoformat(), "timeMax": (ini + timedelta(days=dias)).isoformat(),
-                                      "singleEvents": "true", "orderBy": "startTime", "maxResults": 40})
+    r = _itens_agenda(ini, ini + timedelta(days=dias))
     eventos = []
     for e in r.get("items", []):
         if e.get("status") == "cancelled":
@@ -574,10 +626,11 @@ FERRAMENTAS = {f.nome: f for f in [
                lambda busca="", max_resultados=8: "listar e-mails do Gmail (busca: %s)" % ((busca or "").strip()[:80] or "caixa de entrada"),
                {"busca": ("texto", "Busca do Gmail. Vazio = caixa de entrada."), "max_resultados": ("inteiro", "Quantos e-mails (1 a 15). Padrão 8.")}),
     Ferramenta("ler_email",
-               "Lê o texto de UM e-mail do Gmail pelo 'id' (de listar_emails). Mostra remetente, assunto, data, nomes dos anexos e o texto.",
-               Risco.VERDE, ler_email, lambda id, inicio=0, max_caracteres=4000: "ler o e-mail %s do Gmail" % (id or "")[:20],
-               {"id": ("texto", "Código do e-mail (de listar_emails)."), "inicio": ("inteiro", "Posição por onde começar. Padrão 0."),
-                "max_caracteres": ("inteiro", "Quanto ler (500 a 12000). Padrão 4000.")}),
+               "Lê o texto de UM e-mail do Gmail pelo 'id' (de listar_emails), ou id='ultimo' para o mais recente da caixa de entrada "
+               "(sem precisar listar antes). Mostra remetente, assunto, data, anexos e o texto essencial (sem a conversa citada e rodapés).",
+               Risco.VERDE, ler_email, lambda id, inicio=0, max_caracteres=2500: "ler o e-mail %s do Gmail" % (id or "")[:20],
+               {"id": ("texto", "Código do e-mail (de listar_emails) ou 'ultimo'."), "inicio": ("inteiro", "Posição por onde começar. Padrão 0."),
+                "max_caracteres": ("inteiro", "Quanto ler (500 a 12000). Padrão 2500.")}),
     Ferramenta("agenda_google",
                "Lê os compromissos do Google Agenda (calendário principal) dos próximos dias. Use o número de dias que ele pediu (duas semanas = 14, quinze dias = 15, um mês = 30).",
                Risco.VERDE, agenda_google, lambda dias=7: "ler o Google Agenda dos próximos %s dias" % dias,

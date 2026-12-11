@@ -10,14 +10,15 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import acoes, documentos, ferramentas, gate, internet, memoria, sessao, voz, workspace
+from . import acoes, documentos, ferramentas, gate, internet, memoria, proatividade, sessao, voz, workspace
 from .cerebro import pensar
 from .config import MODELOS, PLANO, PORTA
 from .persona import prompt_sistema
 
 TOKEN = secrets.token_urlsafe(16)
 WEB = Path(__file__).parent / "web"
-REGISTRO = {**ferramentas.REGISTRO, **acoes.FERRAMENTAS, **documentos.FERRAMENTAS, **internet.FERRAMENTAS, **workspace.FERRAMENTAS}
+REGISTRO = {**ferramentas.REGISTRO, **acoes.FERRAMENTAS, **documentos.FERRAMENTAS, **internet.FERRAMENTAS, **workspace.FERRAMENTAS,
+            **proatividade.FERRAMENTAS}
 app = FastAPI()
 
 AJUDA_SISTEMA = """Comandos do sistema:
@@ -25,7 +26,9 @@ AJUDA_SISTEMA = """Comandos do sistema:
 - /modo supervisionado  (padrão) alterações só com o seu clique
 - /simulacao ligar  ou  desligar  com ela ligada nada acontece de verdade, só fica no registro
 - /permissoes  mostra o que está em "sempre permitir";  /permissoes limpar  zera
-- /log  mostra o que as ferramentas fizeram hoje"""
+- /log  mostra o que as ferramentas fizeram hoje
+- /rotinas  ou  /lembretes  mostra o bom-dia, o alerta dos compromissos e os lembretes ativos
+- /bomdia  monta o resumo do dia na hora (feito no seu computador, sem gastar o Gemini)"""
 
 
 def _checar(request: Request):
@@ -50,6 +53,10 @@ def _comando_sistema(texto):
         return gate.resumo_hoje()
     if b in ("/ajuda", "/comandos"):
         return memoria.AJUDA + "\n" + AJUDA_SISTEMA
+    if b in ("/rotinas", "/lembretes", "/avisos"):
+        return proatividade.resumo_comando()
+    if b in ("/bomdia", "/bom-dia", "/resumo"):
+        return proatividade._resumo(proatividade.agora())
     m = re.match(r"^/modo(?:\s+(\S+))?$", b)
     if m:
         if not m.group(1):
@@ -94,6 +101,20 @@ def parar(request: Request):
     gate.PARADO.set()
     sessao.liberar_pendentes()
     return {"parado": True}
+
+
+@app.get("/api/avisos")
+def avisos(request: Request):
+    _checar(request)
+    return {"avisos": proatividade.pendentes()}
+
+
+@app.post("/api/avisos/visto")
+async def avisos_visto(request: Request):
+    _checar(request)
+    d = await request.json()
+    proatividade.marcar_vistos([str(x)[:20] for x in (d.get("ids") or [])][:50])
+    return {"ok": True}
 
 
 @app.post("/api/confirmar")
@@ -207,6 +228,8 @@ async def voz_medida(request: Request):
 
 
 def iniciar():
+    proatividade.iniciar()  # lembretes, bom-dia e alertas (só avisam)
     print("Abra no navegador: http://127.0.0.1:%d/?t=%s" % (PORTA, TOKEN))
+    print("Deixe a página aberta (pode minimizar) para receber lembretes e avisos.")
     print("Para parar: aperte Ctrl+C neste terminal.")
     uvicorn.run(app, host="127.0.0.1", port=PORTA, log_level="warning")

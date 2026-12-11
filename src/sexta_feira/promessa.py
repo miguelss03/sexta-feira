@@ -4,16 +4,16 @@ import re
 
 MARCADOR = "[ferramentas usadas"
 
-_VERBOS = r"mover|criar|abrir|preparar|restaurar|gerar|enviar|apagar|montar|agendar|marcar|editar|alterar|trocar|acrescentar|copiar|renomear"
-_EU = r"movi|criei|abri|preparei|restaurei|enviei|apaguei|agendei|marquei|montei|editei|alterei|troquei|acrescentei|copiei|renomeei"
+_VERBOS = r"lembrar|avisar|cancelar|mover|criar|abrir|preparar|restaurar|gerar|enviar|apagar|montar|agendar|marcar|editar|alterar|trocar|acrescentar|copiar|renomear"
+_EU = r"cancelei|movi|criei|abri|preparei|restaurei|enviei|apaguei|agendei|marquei|montei|editei|alterei|troquei|acrescentei|copiei|renomeei"
 PROMESSA = re.compile(r"\b(vou|irei)\s+(?:agora\s+)?(" + _VERBOS + r")\b|\b(" + _EU + r")\b", re.I)
 
-_PART = r"(?:movid|criad|restaurad|enviad|apagad|agendad|marcad|preparad|montad|editad|alterad|trocad|acrescentad|copiad|renomead)[oa]s?"
+_PART = r"(?:cancelad|ativad|desativad|ligad|desligad|programad|movid|criad|restaurad|enviad|apagad|agendad|marcad|preparad|montad|editad|alterad|trocad|acrescentad|copiad|renomead)[oa]s?"
 FEITO = re.compile(
     r"\b(?:foi|foram|ficou|ficaram)\s+(?:\w+\s+){0,2}?" + _PART + r"\b|"
     r"\b(?:" + _EU + r")\b", re.I)
 # "Planilha criada", "Pronto: evento criado" contam; "você tem UM evento agendado", "o evento marcado para..." só descrevem
-FEITO_NOME = re.compile(r"\b(?:planilha|arquivo|compromisso|evento|rascunho|pasta|c[ée]lula|linha|trecho)s?\s+" + _PART + r"\b", re.I)
+FEITO_NOME = re.compile(r"\b(?:planilha|arquivo|compromisso|evento|rascunho|pasta|c[ée]lula|linha|trecho|lembrete|rotina|alarme)s?\s+" + _PART + r"\b", re.I)
 _DESCREVE = re.compile(r"\b(?:o|a|os|as|um|uma|uns|umas|seu|sua|seus|suas|meu|minha|nenhum|nenhuma|outro|outra|esse|essa|este|esta|"
                        r"aquele|aquela|do|da|dos|das|no|na|nos|nas|ao|pelo|pela|dois|duas|tr[eê]s|tem|t[eê]m|h[aá]|possui|existe|existem|"
                        r"aparece|aparecem|consta|constam)\s+$", re.I)

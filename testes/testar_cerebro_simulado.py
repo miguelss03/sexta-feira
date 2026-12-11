@@ -49,7 +49,7 @@ class Estranho(Exception):
 
 tm = T.ModuleType("google.genai.types")
 for n, v in dict(Part=Part, Content=Obj, Type=Type, Schema=Obj, FunctionDeclaration=Obj, Tool=Obj, GenerateContentConfig=Obj,
-                 HttpOptions=Obj, AutomaticFunctionCallingConfig=Obj, GoogleSearch=Obj, ToolConfig=Obj, FunctionCallingConfig=Obj).items():
+                 HttpOptions=Obj, AutomaticFunctionCallingConfig=Obj, GoogleSearch=Obj, ToolConfig=Obj, FunctionCallingConfig=Obj, ThinkingConfig=Obj).items():
     setattr(tm, n, v)
 em = T.ModuleType("google.genai.errors")
 em.APIError = APIError
@@ -100,7 +100,9 @@ from sexta_feira import acoes, cerebro, documentos, ferramentas, internet, works
 from sexta_feira.config import MODELOS  # noqa: E402
 
 cerebro.LOG_ERROS = pathlib.Path(tempfile.mkdtemp()) / "erros.log"
-REG = {**ferramentas.REGISTRO, **acoes.FERRAMENTAS, **documentos.FERRAMENTAS, **internet.FERRAMENTAS, **workspace.FERRAMENTAS}
+from sexta_feira import proatividade  # noqa: E402
+REG = {**ferramentas.REGISTRO, **acoes.FERRAMENTAS, **documentos.FERRAMENTAS, **internet.FERRAMENTAS, **workspace.FERRAMENTAS,
+       **proatividade.FERRAMENTAS}
 DADOS = {
     "criar_planilha": {"criado": "x.xlsx", "abas": 1, "linhas": 2, "formulas": 0},
     "mover_para_quarentena": {"movido_para": "quarentena/2026-12-01/x.txt", "nada_foi_apagado": True},
@@ -261,6 +263,31 @@ ev = rodar([["Ok."]], texto="Leia o primeiro e me diga do que se trata.", histor
 ok("ler_drive" in nomes(), "no fluxo completo, a ferramenta do Drive vai junto")
 ev = rodar([["Você tem um evento agendado para o dia 18, das 14h às 16h."]], texto="O que eu tenho de eventos nos próximos 15 dias?")
 ok(len(chamadas) == 1 and "limpar" not in tipos(ev), "'você tem um evento agendado' não dispara reforço (era o falso alarme)")
+print()
+
+
+print("11. Fase 8: velocidade e lembretes")
+cerebro._SEM_PENSAMENTO.clear()
+ev = rodar([["Oi!"]], texto="Quanto é dois mais dois, só para testar a sua cabeça agora?")
+ok(configs[0].thinking_config is not None and configs[0].thinking_config.thinking_level == "low", "o Gemini vai com pensamento curto (resposta mais rápida, menos tokens)")
+ev = rodar([APIError(400), ["Oi!"]], texto="Quanto é dois mais dois, só para testar a sua cabeça agora?")
+ok(chamadas == [MODELOS[0], MODELOS[0]] and configs[1].thinking_config is None and textos(ev) == "Oi!",
+   "modelo que recusa o ajuste de pensamento (erro 400): repete na hora sem ele, sem trocar de modelo")
+ev = rodar([["Oi de novo!"]], texto="Quanto é dois mais dois, só para testar a sua cabeça agora?", limpar=False)
+ok(configs[0].thinking_config is None and MODELOS[0] in cerebro._SEM_PENSAMENTO, "e esse modelo passa a ir sem o ajuste (não erra de novo)")
+cerebro._SEM_PENSAMENTO.clear()
+ev = rodar([APIError(400), APIError(400)], texto="Quanto é dois mais dois, só para testar a sua cabeça agora?")
+ok(tipos(ev) == ["erro"] and "400" in ev[0][1], "se o erro 400 era outro problema, avisa em vez de ficar tentando")
+cerebro._SEM_PENSAMENTO.clear()
+rodar([["Ok."]], texto="me lembre de ligar para o contador às 15h")
+ok("criar_lembrete" in nomes() and "listar_lembretes" in nomes(), "'me lembre de...': vai com as ferramentas de lembrete")
+rodar([["Ok."]], texto="mude o bom-dia para 7h30 só em dias úteis")
+ok("configurar_rotina" in nomes(), "'mude o bom-dia': vai com configurar_rotina")
+ok(cerebro._ACAO.search("me lembre de ligar às 15h") and cerebro._ACAO.search("cancele o lembrete abc"), "lembrar e cancelar contam como pedido de ação (texto falso retido)")
+DADOS["criar_lembrete"] = {"id": "a1b2c3", "texto": "ligar", "quando": "09/12/2026 15:00", "repete": "não repete"}
+ev = rodar([["Pronto, lembrete criado para as 15h."], [("criar_lembrete", {"texto": "ligar", "quando": "15:00"})]], texto="me lembre de ligar às 15h")
+ok("lembrete criado para as 15h" not in textos(ev) and "Pronto: vou te lembrar «ligar» em 09/12/2026 15:00" in textos(ev),
+   "'lembrete criado' sem criar: o texto falso some e a ferramenta é chamada de verdade")
 print()
 
 

@@ -16,9 +16,16 @@ PRECOS = {
 # "gratuito" ou "pago". No gratuito, o custo real e zero, mas o Google pode usar o conteudo para melhorar produtos.
 PLANO = "gratuito"
 
-TIMEOUT_MS = 40_000  # espera máxima por resposta de cada modelo; passou disso, tenta o próximo (antes eram 90 s por tentativa)
+TIMEOUT_MS = 30_000  # espera máxima por resposta de cada modelo; passou disso, tenta o próximo (era 40 s)
+PENSAMENTO = "low"   # quanto o Gemini "pensa" antes de responder: "low" é bem mais rápido; "high" pensa mais (mais lento). None = padrão do Google
 PORTA = 8765
 
 # ---- Voz (Fase 5)
 WHISPER_MODELO = "small"            # "base" é mais rápido e menos preciso; "small" entende melhor o português
 VOZ_NEURAL = "pt-BR-FranciscaNeural"  # outra opção feminina: pt-BR-ThalitaMultilingualNeural; masculina: pt-BR-AntonioNeural
+
+# ---- Proatividade (Fase 8): só AVISA, nunca age sozinha
+AVISOS_POR_HORA = 8            # acima disso, os avisos esperam e chegam juntos num só
+BOM_DIA_HORA = "08:00"         # resumo da manhã (agenda, lembretes e e-mails não lidos); mude também pela conversa
+BOM_DIA_DIAS = "todos"         # "todos" ou "dias_uteis"
+ALERTA_MINUTOS_ANTES = 15      # aviso antes de cada evento da agenda

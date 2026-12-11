@@ -8,7 +8,7 @@ import keyring
 from google import genai
 from google.genai import errors, types
 
-from .config import MODELOS, PLANO, PRECOS, TIMEOUT_MS
+from .config import MODELOS, PENSAMENTO, PLANO, PRECOS, TIMEOUT_MS
 from .promessa import FiltroMarcador, afirmou_feito, limpar_marcador, prometeu
 
 MAX_RODADAS = 6                  # no máximo 6 idas e vindas com ferramentas por mensagem
@@ -36,6 +36,9 @@ _GRUPOS = {
             {"pesquisar_web", "ler_pagina"}),
     "google": (re.compile(r"e-?mail|gmail|inbox|caixa de entrada|rascunho|\benvi[ae]|\bresponda?\b|\bdrive\b|\bcc\b|remetente|anexo", re.I),
                {"listar_emails", "ler_email", "criar_rascunho_email", "enviar_email", "buscar_drive", "ler_drive", "agenda_google", "criar_evento_google"}),
+    "lembretes": (re.compile(r"lembr|lembrete|rotina|bom[- ]?dia|resumo d[eo] (?:hoje|dia)|\bavis[ae]|alert|despert|daqui a|me cutuc|"
+                             r"\bàs \d|\b\d{1,2}h\b|\b\d{1,2}:\d{2}\b", re.I),
+                  {"criar_lembrete", "listar_lembretes", "cancelar_lembrete", "ver_rotinas", "configurar_rotina", "resumo_do_dia"}),
     "sistema": (re.compile(r"programa|aplicativo|\bapp\b|computador|\bcpu\b|mem[oó]ria|disco|espa[cç]o|processador|\bram\b|\buso\b|site|link|"
                            r"mensagem|whatsapp|zap|e-?mail|\babr|excel|notepad|calculadora|bloco de notas", re.I),
                 {"listar_apps", "relatorio_uso", "abrir_app", "abrir_site", "preparar_mensagem"}),
@@ -46,7 +49,8 @@ _cliente_cache = None
 _ACAO = re.compile(
     r"\b(crie|cria|criar|envie|envia|enviar|mande|manda|mandar|mova|move|mover|edite|edita|editar|altere|altera|alterar|troque|troca|trocar|"
     r"marque|marca|marcar|agende|agendar|renomeie|renomear|copie|copiar|restaure|restaurar|acrescente|acrescentar|adicione|adiciona|adicionar|"
-    r"abra|abre|abrir|prepare|prepara|preparar|gere|gerar|monte|montar|desfa[cç]a|desfazer|coloque|coloca|colocar|substitua|substituir)\b", re.I)
+    r"abra|abre|abrir|prepare|prepara|preparar|gere|gerar|monte|montar|desfa[cç]a|desfazer|coloque|coloca|colocar|substitua|substituir|"
+    r"lembre|me lembra|avise|me avisa|cancele|cancela|cancelar|ligue|desligue|mude|muda|mudar)\b", re.I)
 _MARCA_HIST = re.compile(r"\[ferramentas usadas[^\]]*\]", re.I)
 
 _PRECISA = re.compile(
@@ -55,7 +59,8 @@ _PRECISA = re.compile(
     r"document|\blist|mostr|ferrament|calend|lembr|excel|notepad|calculadora|bloco de notas|confirm|\bsim\b|\bn[aã]o\b|\bpode\b|\bisso\b|\bok\b|"
     r"\bler\b|\bleia\b|\bleio\b|resum|\bpdf\b|\bword\b|docx|\btexto|c[eé]lula|coluna|\blinha|troque|trocar|substitu|\bedit|\balter|renome|\bcopi|"
     r"\bbusc|procur|\bach[ea]|conte[uú]do|vers[aã]o|desfa[zç]|\bvolt|pesquis|\bweb\b|internet|not[ií]cia|gmail|inbox|rascunho|\bdrive\b|\bgoogle\b|"
-    r"\benvi[ae]|\bresponda?\b|cota[cç][aã]o|pre[cç]o|\bquem [ée]\b|\bquanto (custa|est[aá])",
+    r"\benvi[ae]|\bresponda?\b|cota[cç][aã]o|pre[cç]o|\bquem [ée]\b|\bquanto (custa|est[aá])|"
+    r"lembr|rotina|bom[- ]?dia|resumo d[eo] (?:hoje|dia)|\bavis[ae]|alert|despert|daqui a|cancel",
     re.I)
 
 
@@ -93,8 +98,22 @@ def _erro_de_rede(exc):
 
 
 def _esfriar(modelo, motivo):
-    segundos = {429: 90, 503: 90, 500: 60, 504: 120, "rede": 240, 404: 3600, "vazio": 30}.get(motivo, 60)
+    segundos = {429: 90, 503: 120, 500: 60, 504: 180, "rede": 600, 404: 3600, "vazio": 30}.get(motivo, 60)
     _FRIO[modelo] = time.time() + segundos
+
+
+_SEM_PENSAMENTO = set()  # modelos que recusaram o ajuste de pensamento (erro 400): vão sem ele
+
+
+def _pensamento():
+    """Pensamento curto = resposta bem mais rápida e menos tokens (o 'pensar' conta no limite do plano gratuito)."""
+    if not PENSAMENTO or "todos" in _SEM_PENSAMENTO:
+        return None
+    try:
+        return types.ThinkingConfig(thinking_level=PENSAMENTO)
+    except Exception:
+        _SEM_PENSAMENTO.add("todos")  # biblioteca antiga sem esse ajuste
+        return None
 
 
 def _lembrar_modelo(modelo):
@@ -177,8 +196,15 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
 
     reg_rodada = _filtrar(registro, ultimo, anterior) if pode_ferramentas else registro
 
-    def montar_config(com_ferramentas, completo=False, forcar=False):
+    ultimos_args = {}
+
+    def montar_config(com_ferramentas, completo=False, forcar=False, pensar=True):
+        if pensar:
+            ultimos_args.update(com_ferramentas=com_ferramentas, completo=completo, forcar=forcar)
         kw = {"system_instruction": instrucao}
+        pensamento = _pensamento() if pensar else None
+        if pensamento is not None:
+            kw["thinking_config"] = pensamento
         if com_ferramentas:
             reg = registro if completo else reg_rodada
             kw["tools"] = [_declaracoes(reg)]
@@ -225,7 +251,10 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
             tin = tout = 0
             filtro = FiltroMarcador()
             try:
-                for pedaco in cli.models.generate_content_stream(model=modelo, contents=conteudo, config=config):
+                cfg_modelo = config
+                if modelo in _SEM_PENSAMENTO and getattr(config, "thinking_config", None) is not None:
+                    cfg_modelo = montar_config(pensar=False, **ultimos_args)
+                for pedaco in cli.models.generate_content_stream(model=modelo, contents=conteudo, config=cfg_modelo):
                     u = pedaco.usage_metadata
                     if u:
                         tin = u.prompt_token_count or tin
@@ -272,6 +301,58 @@ def pensar(mensagens, instrucao, registro=None, executar=None):
                 break
             except errors.APIError as e:
                 codigo = getattr(e, "code", None)
+                if codigo == 400 and not enviou and modelo not in _SEM_PENSAMENTO and getattr(cfg_modelo, "thinking_config", None) is not None:
+                    _SEM_PENSAMENTO.add(modelo)  # este modelo não aceita o ajuste de pensamento: tenta de novo sem ele, já
+                    try:
+                        cfg_modelo = montar_config(pensar=False, **ultimos_args)
+                        for pedaco in cli.models.generate_content_stream(model=modelo, contents=conteudo, config=cfg_modelo):
+                            u = pedaco.usage_metadata
+                            if u:
+                                tin = u.prompt_token_count or tin
+                                tout = ((u.candidates_token_count or 0) + (u.thoughts_token_count or 0)) or tout
+                            cands = pedaco.candidates or []
+                            if cands and cands[0].content and cands[0].content.parts:
+                                for p in cands[0].content.parts:
+                                    partes.append(p)
+                                    if getattr(p, "function_call", None):
+                                        chamadas.append(p.function_call)
+                                    elif p.text and not getattr(p, "thought", False):
+                                        limpo = filtro.alimentar(p.text)
+                                        if limpo:
+                                            teve_texto = teve_texto or bool(limpo.strip())
+                                            retido.append(limpo)
+                        resto = filtro.finalizar()
+                        if resto:
+                            teve_texto = True
+                            retido.append(resto)
+                        if not reter and retido:  # o texto desta tentativa não foi mostrado ainda: mostra de uma vez
+                            junto = "".join(retido)
+                            retido = []
+                            if ja_falou:
+                                yield ("texto", "\n\n")
+                                enviados += 2
+                            ja_falou = True
+                            enviados += len(junto)
+                            yield ("texto", junto)
+                        if not chamadas and not teve_texto:
+                            falhas.append("%s: resposta vazia" % modelo)
+                            falhas_total.append("%s: resposta vazia" % modelo)
+                            _esfriar(modelo, "vazio")
+                            continue
+                        resultado = (modelo, partes, chamadas, tin, tout)
+                        break
+                    except errors.APIError as e2:
+                        e = e2
+                        codigo = getattr(e2, "code", None)
+                    except Exception as e2:
+                        _registrar_erro(modelo, e2)
+                        if _erro_de_rede(e2):
+                            _esfriar(modelo, "rede")
+                            falhas.append("%s: %s" % (modelo, type(e2).__name__))
+                            falhas_total.append("%s: %s" % (modelo, type(e2).__name__))
+                            continue
+                        yield ("erro", "Erro inesperado (%s: %s). O detalhe completo ficou em dados/erros.log." % (type(e2).__name__, str(e2)[:160]))
+                        return
                 _registrar_erro(modelo, e)
                 _esfriar(modelo, codigo)
                 falhas.append(f"{modelo}: {codigo}")
